@@ -90,6 +90,40 @@ public class MediaPlaybackService extends Service {
     static Context appContext() { return appCtx; }
     static boolean isRunning() { return running; }
 
+    private static volatile long askedAt = 0;
+    /**
+     * Starts the service if it is not running. Android 12+ only lets an app start it from the background at certain moments
+     * (a play press from the car, a headset or the notification; "Display over other apps" allowed); at other times this
+     * returns false instead of failing, so the caller can fall back (open the app, or ask with a notification).
+     */
+    static boolean ensureStarted(Context c, boolean playing) {
+        if (running || System.currentTimeMillis() - askedAt < 4000) return true; // already up, or just asked for
+        Params p = new Params();
+        Params last = lastP;
+        if (last != null) { p.title = last.title; p.text = last.text; p.album = last.album; p.pro = last.pro; p.duration = last.duration; }
+        p.playing = playing;
+        return start(c, p);
+    }
+
+    /** Starts (or restarts with this song) the service. False when Android refuses (ForegroundServiceStartNotAllowedException: the app is in the background). */
+    static boolean start(Context c, Params p) {
+        try {
+            androidx.core.content.ContextCompat.startForegroundService(c, startIntent(c, p));
+            askedAt = System.currentTimeMillis();
+            return true;
+        } catch (Exception e) { return false; }
+    }
+    static boolean starting() { return System.currentTimeMillis() - askedAt < 4000; }
+
+    /** Start the music with the web UI not running: the native player carries on with the last queue. False if that could not happen. */
+    static boolean startNative(Context c) {
+        Context app = c.getApplicationContext();
+        if (!NativePlayer.engaged() && !NativePlayer.hasSaved(app)) return false; // nothing played yet: the app has to start it
+        if (!ensureStarted(app, true)) return false;
+        NativePlayer.post(() -> { if (!NativePlayer.resume(app)) MediaServicePlugin.openApp(app, "aa"); }); // the saved songs are all gone: open the app instead
+        return true;
+    }
+
     /** Buttons (notification, lock screen, headset, widget, focus changes): the native player handles them when it is playing, otherwise the web UI does. */
     static void command(String a, long pos) {
         if (NativePlayer.engaged()) NativePlayer.post(() -> {
@@ -125,6 +159,7 @@ public class MediaPlaybackService extends Service {
         MediaPlaybackService i = inst;
         if (i != null && playing) i.pausedByFocus = false; // (only playing again cancels the resume: the notification keeps reporting "paused" all through a call, which must not)
         if (i != null && playing) i.takeFocus(); // (playing again after the speaker was given back: ask for it again)
+        if (i != null && playing) i.handler.removeCallbacks(i.lossWatch); // (played again: a later pause must not be undone by the loss watch)
         // Paused by the user (not by a call or other media): give the speaker back, so other apps can start or resume their own sound
         if (i != null && !playing) i.handler.postDelayed(() -> { if (!lastPlaying && !i.pausedByFocus) i.dropFocus(); }, 1500);
     }
@@ -137,14 +172,20 @@ public class MediaPlaybackService extends Service {
         if (session == null) {
             session = new MediaSession(appCtx, "NorwinVibe");
             session.setCallback(new MediaSession.Callback() {
-                @Override public void onPlay() { if (!MediaServicePlugin.alive() && !NativePlayer.engaged()) MediaServicePlugin.dispatchCar(appCtx, "aa"); else command("play", 0); } // the car asked to play but the app is not running: open it and start on shuffle
+                @Override public void onPlay() {
+                    // A play press (car, headset, lock screen) is one of the moments Android lets the service start from the background: start it now, so
+                    // the web UI (which may only be able to ask a moment later) does not fail to.
+                    if (NativePlayer.engaged()) { command("play", 0); return; }
+                    if (MediaServicePlugin.alive()) { ensureStarted(appCtx, false); command("play", 0); return; }
+                    if (!startNative(appCtx)) MediaServicePlugin.openApp(appCtx, "aa"); // the app is not running: carry on natively, or open it
+                }
                 @Override public void onPause() { command("pause", 0); }
                 @Override public void onCustomAction(String action, android.os.Bundle extras) { if ("shuffle".equals(action) || "repeat".equals(action)) command(action, 0); } // lock screen / Android Auto buttons
                 @Override public void onSkipToNext() { command("next", 0); }
                 @Override public void onSkipToPrevious() { command("prev", 0); }
                 @Override public void onSeekTo(long pos) { command("seekTo", pos); }
-                @Override public void onPlayFromMediaId(String mediaId, android.os.Bundle extras) { AutoBrowserService.handlePlay(mediaId); }
-                @Override public void onPlayFromSearch(String query, android.os.Bundle extras) { MediaServicePlugin.dispatchPlay(null, null, query == null ? "" : query); }
+                @Override public void onPlayFromMediaId(String mediaId, android.os.Bundle extras) { ensureStarted(appCtx, false); AutoBrowserService.handlePlay(mediaId); }
+                @Override public void onPlayFromSearch(String query, android.os.Bundle extras) { ensureStarted(appCtx, false); MediaServicePlugin.dispatchPlay(null, null, query == null ? "" : query); }
             });
             session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
             // Start in a paused, ready-to-play state (so Android Auto shows a player it can tap and press play on even before anything has played),
@@ -332,7 +373,8 @@ public class MediaPlaybackService extends Service {
                 { final boolean was = lastPlaying; pausedByFocus = false; focusHeld = false; command("pause", 0);
                   if (was) startWatch(inCall()); // (a call that takes the focus for good: carry on when it ends)
                   if (was && aaRecent()) handler.postDelayed(() -> { if (!lastPlaying) { takeFocus(); command("play", 0); } }, 2500); // Android Auto grabbed the speaker as it connected: take it back and carry on
-                  break; } // another app took the speaker for good (its own music or video): stay paused, and ask for focus again when played
+                  else if (was) startLossWatch();
+                  break; } // another app took the speaker "for good": if it really plays something (its own music or video), stay paused
             case AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
                 ducked = true; command("duck", 0); break;
             case AudioManager.AUDIOFOCUS_GAIN:
@@ -341,6 +383,30 @@ public class MediaPlaybackService extends Service {
                 if (ducked) { ducked = false; command("unduck", 0); }
                 break;
             default: break;
+        }
+    };
+
+    /* Many apps and system sounds ask for the speaker "for good" when they only need it for a moment (a voice note, an alert, the
+       assistant, the car's own sounds). Android then tells us to stop and never gives it back, so the music just stopped for no visible
+       reason. After such a loss, watch for a few seconds: if nothing else is actually playing or listening, carry on. If another app really
+       plays (music, a video), stay paused. */
+    private long lossAt = 0;
+    private int lossQuiet = 0;
+    private void startLossWatch() { lossAt = System.currentTimeMillis(); lossQuiet = 0; handler.removeCallbacks(lossWatch); handler.postDelayed(lossWatch, 1000); }
+    private boolean othersBusy() {
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return true;
+        if (am.isMusicActive() || inCall()) return true;
+        try { if (Build.VERSION.SDK_INT >= 24 && !am.getActiveRecordingConfigurations().isEmpty()) return true; } catch (Exception ignored) { } // the assistant (or a voice message) is listening
+        return false;
+    }
+    private final Runnable lossWatch = new Runnable() {
+        @Override public void run() {
+            if (lastPlaying || focusHeld || !running) return; // playing again already (the user, or something else brought it back)
+            if (inCall()) return;                               // a call: the call watch resumes after it
+            if (othersBusy()) lossQuiet = 0; else lossQuiet++;
+            if (lossQuiet >= 3) { takeFocus(); if (focusHeld) command("play", 0); return; } // quiet for 3 seconds: nothing really took over
+            if (System.currentTimeMillis() - lossAt < 15000) handler.postDelayed(this, 1000);
         }
     };
 
