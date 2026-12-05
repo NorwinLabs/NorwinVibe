@@ -3,8 +3,6 @@ package com.norwinlabs.vibe;
 import android.Manifest;
 import android.os.Build;
 
-import androidx.core.content.ContextCompat;
-
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -61,23 +59,41 @@ public class MediaServicePlugin extends Plugin {
     static void dispatchCar(android.content.Context c, String src) {
         MediaServicePlugin p = instance;
         if (p != null) {
+            // The web UI starts the music, but with the app in the background Android 12+ may not let it start the music service: start it here
+            // while we can, and if even that is refused, fall through to the notification so the user can start it with one tap.
+            boolean svc = MediaPlaybackService.ensureStarted(c, false);
             JSObject o = new JSObject(); o.put("action", "carStart"); o.put("src", src);
             p.notifyListeners("action", o, true);
+            if (svc) return;
+            nudge(c);
             return;
         }
+        // The app is not running: carry on with the last queue natively, without opening the app
+        if (!NativePlayer.engaged() && MediaPlaybackService.startNative(c)) return;
+        openApp(c, src);
+    }
+
+    /** Open the app so the web UI starts the music (it asks takePending for the reason), or ask with a notification. */
+    static void openApp(android.content.Context c, String src) {
         pendingCar = src; pendingCarAt = System.currentTimeMillis();
         // Android only lets an app that is not on screen open itself if the user allowed "Display over other apps"; without it, ask with a notification
         android.content.Intent open = new android.content.Intent(c, MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if (android.provider.Settings.canDrawOverlays(c)) {
             try { c.startActivity(open); return; } catch (Exception ignored) { }
         }
+        nudge(c);
+    }
+
+    /** "Connected to your car: tap to start your music" (Android did not let the app start by itself). */
+    private static void nudge(android.content.Context c) {
+        android.content.Intent open = new android.content.Intent(c, MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
         try {
             android.app.NotificationManager nm = (android.app.NotificationManager) c.getSystemService(android.content.Context.NOTIFICATION_SERVICE);
             if (Build.VERSION.SDK_INT >= 26) nm.createNotificationChannel(new android.app.NotificationChannel("car", "Car", android.app.NotificationManager.IMPORTANCE_HIGH));
             android.app.PendingIntent pi = android.app.PendingIntent.getActivity(c, 7, open, android.app.PendingIntent.FLAG_UPDATE_CURRENT | android.app.PendingIntent.FLAG_IMMUTABLE);
             android.app.Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new android.app.Notification.Builder(c, "car") : new android.app.Notification.Builder(c);
             b.setContentTitle("Connected to your car").setContentText("Tap to start your music").setSmallIcon(c.getApplicationInfo().icon).setContentIntent(pi).setAutoCancel(true);
-            nm.notify(7, b.build());
+            nm.notify(8, b.build()); // (not 7: that is the music notification)
         } catch (Exception ignored) { }
     }
 
@@ -168,15 +184,7 @@ public class MediaServicePlugin extends Plugin {
 
     /* ---- the native player (NativePlayer): queue, transport, volume, equalizer + crossfade ---- */
 
-    private static volatile long startedAt = 0;
-
-    private void ensureRunning(boolean playing) {
-        if (MediaPlaybackService.isRunning() || System.currentTimeMillis() - startedAt < 4000) return; // already up, or just asked for
-        MediaPlaybackService.Params p = new MediaPlaybackService.Params();
-        p.playing = playing;
-        startedAt = System.currentTimeMillis();
-        ContextCompat.startForegroundService(getContext(), MediaPlaybackService.startIntent(getContext(), p));
-    }
+    private void ensureRunning(boolean playing) { MediaPlaybackService.ensureStarted(getContext(), playing); }
 
     private static void applyFx(PluginCall call) {
         boolean pro = Boolean.TRUE.equals(call.getBoolean("pro", false)), eq = Boolean.TRUE.equals(call.getBoolean("eq", false));
@@ -326,9 +334,14 @@ public class MediaServicePlugin extends Plugin {
     }
 
     private void begin(PluginCall call) {
-        startedAt = System.currentTimeMillis();
-        ContextCompat.startForegroundService(getContext(), MediaPlaybackService.startIntent(getContext(), read(call)));
-        call.resolve();
+        MediaPlaybackService.Params p = read(call);
+        // already up (e.g. started for the car) or starting: just show the song
+        if (MediaPlaybackService.isRunning() || MediaPlaybackService.starting() || MediaPlaybackService.start(getContext(), p)) {
+            if (MediaPlaybackService.isRunning()) MediaPlaybackService.update(getContext(), p);
+            call.resolve();
+            return;
+        }
+        call.reject("Android did not let the music service start from the background");
     }
 
     @PluginMethod
@@ -339,6 +352,7 @@ public class MediaServicePlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
+        if (NativePlayer.isPlaying()) { call.resolve(); return; } // a stale "paused for half an hour" timer in the web UI must never stop music that is playing
         getContext().stopService(new android.content.Intent(getContext(), MediaPlaybackService.class));
         call.resolve();
     }

@@ -110,7 +110,7 @@ final class NativePlayer {
 
     /* ---------------- queue + transport ---------------- */
 
-    private static void fill(JSArray items) {
+    private static void fill(org.json.JSONArray items) {
         queue.clear();
         for (int i = 0; i < items.length(); i++) {
             try {
@@ -121,6 +121,79 @@ final class NativePlayer {
                 queue.add(it);
             } catch (Exception ignored) { }
         }
+        saveQueue();
+    }
+
+    /* ---- the queue is kept on disk, so the car (or a headset) can start the music again after the app was closed ---- */
+
+    private static final String QPREFS = "vibe_queue";
+    private static final java.util.concurrent.ExecutorService IO = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static long lastSave = 0;
+
+    private static java.io.File queueFile() { return new java.io.File(ctx.getFilesDir(), "queue.json"); }
+    static boolean hasSaved(Context c) { return new java.io.File(c.getFilesDir(), "queue.json").exists(); }
+
+    private static void saveQueue() {
+        if (ctx == null) return;
+        final org.json.JSONArray a = new org.json.JSONArray();
+        try {
+            for (Item it : queue) {
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("id", it.id); o.put("path", it.path); o.put("title", it.title); o.put("artist", it.artist); o.put("album", it.album); o.put("dur", it.dur);
+                a.put(o);
+            }
+        } catch (Exception e) { return; }
+        final java.io.File f = queueFile();
+        IO.execute(() -> { // off the main thread, in order
+            java.io.File tmp = new java.io.File(f.getPath() + ".tmp");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) { out.write(a.toString().getBytes("UTF-8")); } catch (Exception e) { return; }
+            tmp.renameTo(f);
+        });
+    }
+
+    /** Where we are in the queue (song, position, repeat, volume): saved on every change and every few seconds while playing. */
+    private static void savePos(boolean now) {
+        if (ctx == null || index < 0 || index >= queue.size()) return;
+        long t = SystemClock.elapsedRealtime();
+        if (!now && t - lastSave < 5000) return;
+        lastSave = t;
+        ctx.getSharedPreferences(QPREFS, Context.MODE_PRIVATE).edit()
+                .putInt("index", index).putString("id", queue.get(index).id).putLong("pos", position())
+                .putString("repeat", repeat).putFloat("volume", volume).putBoolean("muted", muted).apply();
+    }
+
+    /**
+     * Play again when nothing is loaded (the app was closed, or the phone killed it): carry on with the last queue where it
+     * stopped. Used when the car or a headset presses play, or the car connects, with the web UI not running.
+     * Returns false when there is nothing saved to play.
+     */
+    static boolean resume(Context c) {
+        ctx = c.getApplicationContext();
+        if (engaged && index >= 0 && index < queue.size()) { if (!playing) play(); return true; }
+        org.json.JSONArray a;
+        try {
+            java.io.File f = queueFile();
+            if (!f.exists()) return false;
+            byte[] raw = new byte[(int) f.length()];
+            try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { int off = 0, n; while (off < raw.length && (n = in.read(raw, off, raw.length - off)) > 0) off += n; }
+            a = new org.json.JSONArray(new String(raw, "UTF-8"));
+        } catch (Exception e) { return false; }
+        android.content.SharedPreferences sp = ctx.getSharedPreferences(QPREFS, Context.MODE_PRIVATE);
+        List<Item> keep = new ArrayList<>(queue);
+        fill(a);
+        if (queue.isEmpty()) return false;
+        int i = sp.getInt("index", 0); String id = sp.getString("id", "");
+        if (i < 0 || i >= queue.size() || !queue.get(i).id.equals(id)) { i = 0; for (int k = 0; k < queue.size(); k++) if (queue.get(k).id.equals(id)) { i = k; break; } }
+        long pos = sp.getLong("pos", 0);
+        int j = i, tries = 0; // a song only the web player can open: start at the next one the engine can play
+        while (queue.get(j).path.isEmpty() && tries++ < queue.size()) { j = (j + 1) % queue.size(); pos = 0; }
+        if (queue.get(j).path.isEmpty()) { queue.clear(); queue.addAll(keep); return false; }
+        repeat = sp.getString("repeat", "None");
+        volume = sp.getFloat("volume", 1f); muted = sp.getBoolean("muted", false);
+        engaged = true;
+        H.removeCallbacks(tick); H.post(tick);
+        playIndex(j, true, pos);
+        return true;
     }
 
     static void setQueue(Context c, JSArray items, int start, boolean autoplay, long pos) {
@@ -337,9 +410,9 @@ final class NativePlayer {
 
     /* ---------------- settings ---------------- */
 
-    static void setRepeat(String r) { repeat = r == null ? "None" : r; }
+    static void setRepeat(String r) { repeat = r == null ? "None" : r; savePos(true); }
 
-    static void setVolume(float v, boolean m) { volume = Math.max(0f, Math.min(1f, v)); muted = m; applyVolume(); }
+    static void setVolume(float v, boolean m) { volume = Math.max(0f, Math.min(1f, v)); muted = m; applyVolume(); savePos(true); }
 
     static void setDucked(boolean d) { ducked = d; applyVolume(); }
 
@@ -566,6 +639,7 @@ final class NativePlayer {
     /** Updates the notification / lock screen / widget, and (when `full`) tells the web UI the play state. */
     private static void push(boolean full) {
         lastSync = SystemClock.elapsedRealtime();
+        savePos(full);
         MediaPlaybackService.Params p = params();
         if (ctx != null) MediaPlaybackService.update(ctx, p);
         JSObject o = new JSObject();
