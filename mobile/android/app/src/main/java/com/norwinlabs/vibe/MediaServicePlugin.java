@@ -3,11 +3,14 @@ package com.norwinlabs.vibe;
 import android.Manifest;
 import android.os.Build;
 
+import androidx.activity.result.ActivityResult;
+
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
@@ -170,6 +173,21 @@ public class MediaServicePlugin extends Plugin {
         call.resolve();
     }
 
+    /** The current song's timed lyrics, for the line under the title on the Android Auto screen ({ id, times: [s], text: [line], shift }); no times clears them. */
+    @PluginMethod
+    public void setLyrics(PluginCall call) {
+        try {
+            com.getcapacitor.JSArray t = call.getArray("times"), x = call.getArray("text");
+            if (t == null || x == null || t.length() == 0 || t.length() != x.length()) { MediaPlaybackService.setLyrics(null, null, null, 0); call.resolve(); return; }
+            int n = Math.min(t.length(), 2000);
+            double[] times = new double[n]; String[] text = new String[n];
+            for (int i = 0; i < n; i++) { times[i] = t.getDouble(i); text[i] = x.optString(i, ""); }
+            Double shift = call.getDouble("shift");
+            MediaPlaybackService.setLyrics(call.getString("id", ""), times, text, shift == null ? 0 : shift);
+        } catch (Exception e) { MediaPlaybackService.setLyrics(null, null, null, 0); }
+        call.resolve();
+    }
+
     /** Shuffle / repeat changed in the web UI (so the lock screen and Android Auto buttons show the right state). */
     @PluginMethod
     public void setModes(PluginCall call) {
@@ -194,7 +212,7 @@ public class MediaServicePlugin extends Plugin {
         float[] g = new float[5];
         try { com.getcapacitor.JSArray a = call.getArray("gains"); for (int i = 0; i < 5 && a != null && i < a.length(); i++) g[i] = (float) a.getDouble(i); } catch (Exception ignored) { }
         Integer xf = call.getInt("xfade", 0);
-        NativePlayer.setFx(pro, eq, g, xf == null ? 0 : xf, !Boolean.FALSE.equals(call.getBoolean("rg", true)), !Boolean.FALSE.equals(call.getBoolean("slow", true)), call.getString("filter", "none"));
+        NativePlayer.setFx(pro, eq, g, xf == null ? 0 : xf, !Boolean.FALSE.equals(call.getBoolean("rg", true)), !Boolean.FALSE.equals(call.getBoolean("slow", true)), call.getString("filter", "none"), Boolean.TRUE.equals(call.getBoolean("rgAlbum", false)));
     }
 
     @PluginMethod
@@ -291,6 +309,79 @@ public class MediaServicePlugin extends Plugin {
             if (f.getParentFile() != null && f.getParentFile().equals(musicDir().getCanonicalFile())) f.delete(); // only our own copies
         } catch (Exception ignored) { }
         call.resolve();
+    }
+
+    /* ---- backup files (Settings > About > Back up / Restore from backup): Android's own "save to" and "open" screens, so the
+       user picks the place (Downloads, Google Drive...). Only text goes in and out; the web page checks it (src/backup.js). ---- */
+
+    @PluginMethod
+    public void saveDocument(PluginCall call) {
+        String name = call.getString("name", "norwinvibe-backup.json");
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+            .setType("application/json")
+            .putExtra(android.content.Intent.EXTRA_TITLE, (name == null ? "norwinvibe-backup.json" : name).replaceAll("[^A-Za-z0-9._ -]", "_"));
+        startActivityForResult(call, i, "saveDocumentDone");
+    }
+
+    @ActivityCallback
+    private void saveDocumentDone(PluginCall call, ActivityResult result) {
+        if (call == null) return; // the app was closed while the screen was open
+        try {
+            android.net.Uri uri = result.getResultCode() == android.app.Activity.RESULT_OK && result.getData() != null ? result.getData().getData() : null;
+            JSObject o = new JSObject();
+            if (uri == null) { o.put("saved", false); call.resolve(o); return; } // canceled
+            String content = call.getString("content", "");
+            try (java.io.OutputStream out = openForWrite(uri)) {
+                if (out == null) throw new java.io.IOException("no stream");
+                out.write((content == null ? "" : content).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            o.put("saved", true); call.resolve(o);
+        } catch (Exception e) {
+            call.reject("Could not save the backup");
+        } finally {
+            getBridge().releaseCall(call); // drop the saved call (it holds the whole file)
+        }
+    }
+
+    private java.io.OutputStream openForWrite(android.net.Uri uri) throws java.io.FileNotFoundException {
+        android.content.ContentResolver cr = getContext().getContentResolver();
+        try { return cr.openOutputStream(uri, "wt"); } // "wt": replace the file if one of that name was picked
+        catch (Exception e) { return cr.openOutputStream(uri, "w"); } // some storage apps do not offer "wt"
+    }
+
+    @PluginMethod
+    public void openDocument(PluginCall call) {
+        android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+            .setType("*/*")
+            .putExtra(android.content.Intent.EXTRA_MIME_TYPES, new String[] { "application/json", "text/plain", "application/octet-stream" }); // a .json from email or a chat app is often "octet-stream"
+        startActivityForResult(call, i, "openDocumentDone");
+    }
+
+    @ActivityCallback
+    private void openDocumentDone(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        try {
+            android.net.Uri uri = result.getResultCode() == android.app.Activity.RESULT_OK && result.getData() != null ? result.getData().getData() : null;
+            JSObject o = new JSObject();
+            if (uri == null) { o.put("canceled", true); call.resolve(o); return; }
+            int max = Math.max(1, Math.min(16000000, call.getInt("maxBytes", 8000000)));
+            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            try (java.io.InputStream in = getContext().getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new java.io.IOException("no stream");
+                byte[] b = new byte[65536]; int n;
+                while ((n = in.read(b)) != -1) {
+                    buf.write(b, 0, n);
+                    if (buf.size() > max) { call.reject("That file is too big"); return; } // never read a huge file into memory
+                }
+            }
+            o.put("text", new String(buf.toByteArray(), java.nio.charset.StandardCharsets.UTF_8)); call.resolve(o);
+        } catch (Exception e) {
+            call.reject("Could not open that file");
+        } finally {
+            getBridge().releaseCall(call);
+        }
     }
 
     /** Called from the service / receiver; delivered to the web UI if it is alive. */

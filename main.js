@@ -11,6 +11,7 @@ const { createEmulator } = require('./lib/emulate.js');
 const { pickBest } = require('./src/lrc.js');
 const Chapters = require('./src/chapters.js');
 const { cleanMeta } = require('./src/titles.js');
+const RedeemLink = require('./src/redeemlink.js');
 const { spawn } = require('child_process');
 const readline = require('readline');
 const path = require('path');
@@ -244,6 +245,7 @@ function createWindow() {
   if (pref('pin')) win.setAlwaysOnTop(true, 'screen-saver');
   win.loadFile(path.join(__dirname, 'src', 'index.html'));
   win.webContents.once('did-finish-load', () => { updateThumbar(false); setJumpList(); });
+  win.webContents.once('did-finish-load', () => { pageReady = true; if (pendingLink) { const u = pendingLink; pendingLink = null; openRedeemLink(u); } }); // a link that started the app
   win.on('show', () => { if (thumbPlaying !== null) updateThumbar(thumbPlaying); }); // Windows drops them when the window is hidden
 
   win.on('moved', () => {
@@ -565,6 +567,28 @@ ipcMain.handle('store:redeem', (_e, key) => {
   return o ? { ok: true, item: o.item } : { ok: false, error: 'That license key is not valid or has expired.' };
 });
 
+/* ---------- one-tap activation: norwinvibe://redeem?key=... ----------
+   The thank-you page after buying (worker/) has an "Open in NorwinVibe" button with this link. Windows starts the app with the
+   link as an argument (or hands it to the copy already running: see 'second-instance' below). ONLY the key is taken from the
+   link (src/redeemlink.js); it is signature-checked exactly like a pasted key, and developer keys are never accepted this way. */
+let pageReady = false, pendingLink = null;
+const linkIn = (argv) => (argv || []).find((a) => /^norwinvibe:/i.test(String(a)));
+function openRedeemLink(url) { // returns true if it was one of our links (handled, or kept until the window has loaded)
+  if (!/^norwinvibe:/i.test(String(url || ''))) return false;
+  if (!pageReady) { pendingLink = url; return true; }
+  showWindow();
+  const key = RedeemLink.keyFromUrl(url), o = key && verifyLicense(key);
+  const ok = !!o && RedeemLink.SOLD.includes(o.item) && !!addLicense(key);
+  toRenderer('store:redeemed', ok ? { ok: true, item: o.item, text: RedeemLink.unlockedText(o.item) } : { ok: false, error: 'That unlock link is not valid or has expired.' });
+  return true;
+}
+function registerLinkProtocol() { // makes Windows send norwinvibe:// links to this app (saved for the current user)
+  try {
+    if (process.defaultApp) { if (process.argv.length >= 2) app.setAsDefaultProtocolClient('norwinvibe', process.execPath, [path.resolve(process.argv[1])]); } // `npm start`
+    else app.setAsDefaultProtocolClient('norwinvibe');
+  } catch (e) { console.error('[link]', e && e.message); }
+}
+
 ipcMain.handle('admin:status', () => ({ configured: !!adminCheck(), active: adminValid(prefs.adminToken), usage: /^https:\/\//.test(storeCfg().statsUrl || '') }));
 ipcMain.handle('admin:unlock', async (_e, pw) => {
   if (!adminCheck()) return { ok: false, error: 'Admin mode is not set up in this build.' };
@@ -616,6 +640,15 @@ ipcMain.handle('file:export', async (_e, f) => { // save stats / pictures / back
   if (r.canceled || !r.filePath) return { ok: false, canceled: true };
   try { if (f.base64) fs.writeFileSync(r.filePath, Buffer.from(f.content, 'base64')); else fs.writeFileSync(r.filePath, f.content, 'utf8'); return { ok: true }; } catch { return { ok: false }; }
 });
+ipcMain.handle('file:open', async () => { // "Restore from backup...": pick a backup file; only its text goes back (backup.js checks it)
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], defaultPath: app.getPath('documents'), filters: [{ name: 'NorwinVibe backup', extensions: ['json'] }] });
+  if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
+  try {
+    if (fs.statSync(r.filePaths[0]).size > 8e6) return { ok: false, error: 'That file is too big to be a NorwinVibe backup' };
+    return { ok: true, text: fs.readFileSync(r.filePaths[0], 'utf8') };
+  } catch { return { ok: false, error: 'Could not open that file' }; }
+});
+ipcMain.handle('backup:info', () => ({ licenses: (prefs.licenses || []).filter((k) => verifyLicense(k)) })); // your license keys go in the backup (they are re-checked when restored)
 ipcMain.handle('pro:status', () => proStatus());
 ipcMain.on('art:rejected', (_e, key) => { if (lastArt && lastArt.key === key) lastArt.rejected = true; }); // the player decided it is a logo, not cover art
 ipcMain.on('screensaver:state', (_e, on) => {
@@ -680,11 +713,15 @@ function startUsageStats() {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', (_e, argv) => {
+    if (openRedeemLink(linkIn(argv))) return; // an "Open in NorwinVibe" link while the app is running
     const c = (argv.find((a) => a.startsWith('--cmd=')) || '').slice(6);
     if (['toggle', 'next', 'prev'].includes(c)) sendCmd(c); // jump-list action: no need to pop the window up
     else showWindow(); // clicked the pinned taskbar icon / Start menu entry while hidden in the tray
   });
+  app.on('open-url', (e, url) => { e.preventDefault(); openRedeemLink(url); }); // (how macOS delivers links, should there ever be a Mac build)
+  openRedeemLink(linkIn(process.argv)); // the link started the app: kept until the window has loaded
   app.whenReady().then(() => {
+    registerLinkProtocol();
     // Lets the renderer tap system audio (WASAPI loopback) for the visualizer.
     session.defaultSession.setDisplayMediaRequestHandler((_req, cb) => {
       desktopCapturer.getSources({ types: ['screen'] })

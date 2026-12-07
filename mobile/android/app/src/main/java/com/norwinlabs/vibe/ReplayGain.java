@@ -7,21 +7,33 @@ import java.nio.charset.StandardCharsets;
 /**
  * Reads a song's ReplayGain (the loudness correction in dB that tag editors store) from its tags: ID3v2 (MP3) and FLAC.
  * Returns null when the file has none or is in a format this does not read, in which case the song just plays at its own level.
+ * Per song (track gain) evens out every song; per album (album gain) keeps an album's quiet and loud songs as the artist meant
+ * them, so a quiet intro stays quiet. Each falls back to the other when only one is in the tags.
  */
 final class ReplayGain {
     private ReplayGain() { }
 
-    static Float read(String path) {
+    static Float read(String path) { return read(path, false); }
+
+    static Float read(String path, boolean album) {
         try (RandomAccessFile f = new RandomAccessFile(path, "r")) {
             byte[] head = new byte[10];
             f.readFully(head);
-            if (head[0] == 'I' && head[1] == 'D' && head[2] == '3') return fromId3(f, head);
-            if (head[0] == 'f' && head[1] == 'L' && head[2] == 'a' && head[3] == 'C') return fromFlac(f);
+            Float[] g = null;
+            if (head[0] == 'I' && head[1] == 'D' && head[2] == '3') g = fromId3(f, head);
+            else if (head[0] == 'f' && head[1] == 'L' && head[2] == 'a' && head[3] == 'C') g = fromFlac(f);
+            return pick(g, album);
         } catch (IOException | RuntimeException ignored) { }
         return null;
     }
 
-    private static Float parseDb(String s) {
+    /** g = { track, album }: the one asked for, or the other when it is missing. */
+    static Float pick(Float[] g, boolean album) {
+        if (g == null) return null;
+        return album ? (g[1] != null ? g[1] : g[0]) : (g[0] != null ? g[0] : g[1]);
+    }
+
+    static Float parseDb(String s) {
         if (s == null) return null;
         s = s.trim().toLowerCase().replace("db", "").replace(',', '.').trim();
         try { return Float.parseFloat(s); } catch (NumberFormatException e) { return null; }
@@ -30,7 +42,7 @@ final class ReplayGain {
     private static int syncsafe(byte[] b, int o) { return ((b[o] & 0x7f) << 21) | ((b[o + 1] & 0x7f) << 14) | ((b[o + 2] & 0x7f) << 7) | (b[o + 3] & 0x7f); }
     private static int be32(byte[] b, int o) { return ((b[o] & 0xff) << 24) | ((b[o + 1] & 0xff) << 16) | ((b[o + 2] & 0xff) << 8) | (b[o + 3] & 0xff); }
 
-    private static Float fromId3(RandomAccessFile f, byte[] head) throws IOException {
+    private static Float[] fromId3(RandomAccessFile f, byte[] head) throws IOException {
         int version = head[3] & 0xff;                       // 3 = ID3v2.3, 4 = ID3v2.4
         int size = Math.min(syncsafe(head, 6), 512 * 1024);
         if (version < 3 || size <= 0) return null;
@@ -55,7 +67,7 @@ final class ReplayGain {
             }
             p += 10 + len;
         }
-        return track != null ? track : album;
+        return new Float[]{ track, album };
     }
 
     private static String decode(byte[] b, int off, int len, int enc) {
@@ -65,7 +77,7 @@ final class ReplayGain {
         return s;
     }
 
-    private static Float fromFlac(RandomAccessFile f) throws IOException {
+    private static Float[] fromFlac(RandomAccessFile f) throws IOException {
         f.seek(4);
         for (int blocks = 0; blocks < 64; blocks++) {
             int h = f.readUnsignedByte();
@@ -90,7 +102,7 @@ final class ReplayGain {
                     if (k.equals("replaygain_track_gain")) track = parseDb(c.substring(eq + 1));
                     else if (k.equals("replaygain_album_gain")) album = parseDb(c.substring(eq + 1));
                 }
-                return track != null ? track : album;
+                return new Float[]{ track, album };
             }
             f.seek(f.getFilePointer() + len);
             if (last) break;

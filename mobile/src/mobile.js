@@ -15,7 +15,7 @@
   const toast = (t) => { if (typeof hud === 'function') hud(t); };
 
   /* ================= preferences & store (mirrors main.js) ================= */
-  const DEFAULTS = { pin: true, mini: false, theme: 'art', record: 'vinyl', speed: 'slow', needle: 'classic', viz: 'bars', bgart: 'cover', stats: true, replaygain: true, recordstop: true, deck3d: false, dancers: true, dancerpack: 'people', carstart: false, aastart: true, libsort: 'name', deckskin: 'dark', deckmove: true, scratchfx: true, autotheme: false, autoDay: 'art', autoEve: 'retro', autoNight: 'midnight', fadeout: false, smartshuffle: false, screensaver: false, ssMin: '5', obs: false, discord: false, lyrics: true, toasts: false, fade: false, snap: false, autostart: false };
+  const DEFAULTS = { pin: true, mini: false, theme: 'art', record: 'vinyl', speed: 'slow', needle: 'classic', viz: 'bars', bgart: 'cover', stats: true, replaygain: true, rgalbum: false, carlyrics: true, recordstop: true, deck3d: false, dancers: true, dancerpack: 'people', carstart: false, aastart: true, libsort: 'name', deckskin: 'dark', deckmove: true, scratchfx: true, autotheme: false, autoDay: 'art', autoEve: 'retro', autoNight: 'midnight', fadeout: false, smartshuffle: false, screensaver: false, ssMin: '5', obs: false, discord: false, lyrics: true, toasts: false, fade: false, snap: false, autostart: false };
   const THEMES = ['art', 'midnight', 'retro', 'neon', 'cyberpunk', 'nightcity'];
   const PRO_KEYS = new Set(['autotheme', 'autoDay', 'autoEve', 'autoNight', 'fadeout', 'smartshuffle']); // only settable with a Pro license (desktop-only Pro switches are not offered here)
   const ENUMS = {
@@ -98,6 +98,10 @@
   }));
 
   let lib = []; // track metadata, sorted by artist then title (or newest first)
+  // id -> song, so big libraries do not scan every song for every lookup (rebuilt whenever the library array or its size changes)
+  let byIdRef = null, byIdLen = -1, byIdMap = new Map();
+  const byId = (id) => { if (byIdRef !== lib || byIdLen !== lib.length) { byIdMap = new Map(lib.map((t) => [t.id, t])); byIdRef = lib; byIdLen = lib.length; } return byIdMap.get(id); };
+  window.addEventListener('vibe:library', () => { byIdRef = null; });
   const byName = (a, b) => (a.artist || '').localeCompare(b.artist || '') || a.title.localeCompare(b.title);
   const byTitle = (a, b) => a.title.localeCompare(b.title) || byName(a, b);
   const SORTS = { added: 'Date added', title: 'Title', name: 'Artist' };
@@ -230,7 +234,7 @@
   // the cover is read BEFORE the song is announced, so the picture never pops in after the title (that was the flicker)
   const artFirst = (t, blob) => Promise.race([lazyArt(t, blob), new Promise((r) => setTimeout(r, 1500))]);
   async function removeTrack(id, opts) {
-    const gone = lib.find((t) => t.id === id); if (gone && gone.own && bg) bg.deleteFile({ path: gone.path }).catch(() => {});
+    const gone = byId(id); if (gone && gone.own && bg) bg.deleteFile({ path: gone.path }).catch(() => {});
     if (gone && gone.path && !gone.own && !(opts && opts.forget === false)) { const h = new Set(LS.get('vibe.hidden', [])); h.add(gone.path); LS.set('vibe.hidden', [...h]); } // stays removed after the next scan
     await dbMulti(['meta', 'blobs'], (m, b) => { m.delete(id); b.delete(id); });
     lib = lib.filter((t) => t.id !== id);
@@ -296,7 +300,7 @@
   function smartOrder(ids, startId) {
     const st = readJson('nv.stats', { tracks: {} }), favs = new Set((readJson('nv.favs', [])).map((f) => f.id)), now = Date.now();
     const pool = ids.map((id) => {
-      const t = lib.find((x) => x.id === id), sid = `${t.artist}|${t.title}`.toLowerCase(), s = st.tracks && st.tracks[sid];
+      const t = byId(id), sid = `${t.artist}|${t.title}`.toLowerCase(), s = st.tracks && st.tracks[sid];
       let w = 1; if (!s || !s.p) w += 1.2; if (favs.has(sid)) w += 1;
       if (s && s.l && now - s.l < 3600e3) w *= 0.25; else if (s && s.l && now - s.l < 86400e3) w *= 0.6;
       return { id, artist: (t.artist || '').toLowerCase(), w: Math.max(0.05, w) };
@@ -312,7 +316,7 @@
     }
     return out;
   }
-  const sourceIds = () => (source.type === 'ids' ? source.ids.filter((id) => lib.some((t) => t.id === id)) : source.type === 'playlist' ? ((playlists.find((p) => p.id === source.id) || { ids: [] }).ids.filter((id) => lib.some((t) => t.id === id))) : lib.map((t) => t.id));
+  const sourceIds = () => (source.type === 'ids' ? source.ids.filter((id) => !!byId(id)) : source.type === 'playlist' ? ((playlists.find((p) => p.id === source.id) || { ids: [] }).ids.filter((id) => !!byId(id))) : lib.map((t) => t.id));
   function buildOrder(startId) {
     let ids = sourceIds();
     if (shuffle) {
@@ -354,14 +358,14 @@
   }
   const resumeCtx = () => (ctx && ctx.state === 'suspended' ? ctx.resume().catch(() => {}) : Promise.resolve());
 
-  const fxPayload = () => ({ pro: entitled.has('pro'), eq: !!fx.eq, gains: fx.gains, xfade: fx.xfade, rg: prefs.replaygain !== false, slow: prefs.recordstop !== false, filter: entitled.has('pro') ? fx.filter : 'none' });
+  const fxPayload = () => ({ pro: entitled.has('pro'), eq: !!fx.eq, gains: fx.gains, xfade: fx.xfade, rg: prefs.replaygain !== false, rgAlbum: !!prefs.rgalbum, slow: prefs.recordstop !== false, filter: entitled.has('pro') ? fx.filter : 'none' });
   const pushFx = () => { if (nativeLive) bg.setFx(fxPayload()).catch(() => {}); };
   async function sendQueue(i, autoplay, pos) { // hand the native player the play order (once per order) and start song `i`
     if (nativeLive && nativeVer === orderVer) { await bg.playIndex({ index: i, autoplay, position: pos, ...fxPayload() }); return; }
     await bg.setQueue({ items: queueItems(), index: i, autoplay, position: pos, repeat, volume: nd.volume, muted: nd.muted, ...fxPayload() });
     nativeVer = orderVer; nativeLive = true;
   }
-  const queueItems = () => order.map((x) => { const q = lib.find((y) => y.id === x) || {}; return { id: x, path: q.path || '', title: q.title || '', artist: q.artist || '', album: q.album || '', dur: q.dur || 0 }; });
+  const queueItems = () => order.map((x) => { const q = byId(x) || {}; return { id: x, path: q.path || '', title: q.title || '', artist: q.artist || '', album: q.album || '', dur: q.dur || 0 }; });
   function orderEdited() { orderVer++; syncQueue(); updateUpNext(); } // the queue was edited by hand: tell the native player too
   function syncQueue() { // the play order changed (shuffle, library edit) while the native player is playing: give it the new order without interrupting the song
     if (!(audio === nd && nativeLive) || !cur) return;
@@ -378,12 +382,12 @@
   }
   const useNative = () => { audio = nd; };
   function nativeTrack(id) { // the native player moved on by itself (next song, notification button, ...)
-    const t = lib.find((x) => x.id === id); if (!t || (cur && cur.id === id && audio === nd)) return;
+    const t = byId(id); if (!t || (cur && cur.id === id && audio === nd)) return;
     cur = t; idx = order.indexOf(id); useNative(); rememberLast(); emitArt(); emit();
     lazyArt(t).catch(() => {}); // the cover (read natively); a late one is emitted by lazyArt itself
   }
   async function loadTrack(id, autoplay) {
-    const t = lib.find((x) => x.id === id); if (!t) return;
+    const t = byId(id); if (!t) return;
     if (nativeOK() && t.path) return loadNative(t, autoplay, 0);
     if (audio === nd) { if (nativeLive) bg.release().catch(() => {}); nativeLive = false; nd.setPlaying(false); useDeck(active); } // a song only the web player can open
     let blob; try { blob = await getBlob(t); } catch { toast('That file is missing'); return; }
@@ -407,7 +411,7 @@
     const id = last && order.includes(last.id) ? last.id : (shuffle ? order[Math.floor(Math.random() * order.length)] : order[0]);
     playId(id, true);
   }
-  const sourceIds2 = (pid) => (playlists.find((p) => p.id === pid) || { ids: [] }).ids.filter((x) => lib.some((t) => t.id === x));
+  const sourceIds2 = (pid) => (playlists.find((p) => p.id === pid) || { ids: [] }).ids.filter((x) => !!byId(x));
   function playId(id, keepOrder) { if (!keepOrder || !order.includes(id)) buildOrder(id); return loadTrack(id, true); }
   const peekNext = () => { if (!order.length || repeat === 'Track') return null; let i = idx + 1; if (i >= order.length) { if (repeat === 'List') i = 0; else return null; } return order[i]; };
   function next() {
@@ -428,7 +432,7 @@
   async function startCrossfade() {
     if (xfading || !cur || !fxActive() || !(fx.xfade > 0)) return;
     const nextId = peekNext(); if (!nextId) return;
-    const t = lib.find((x) => x.id === nextId); if (!t) return;
+    const t = byId(nextId); if (!t) return;
     xfading = true;
     try {
       const blob = await getBlob(t).catch(() => null); if (!blob || !ensureGraph()) { xfading = false; return; }
@@ -458,7 +462,7 @@
   let lastUp = null;
   function updateUpNext() { // "Up next: ..." under the lyric line
     const e = $('upnext'); if (!e) return;
-    const t = cur ? lib.find((x) => x.id === peekNext()) : null, txt = t ? `Up next · ${t.title}${t.artist ? ' – ' + t.artist : ''}` : '';
+    const t = cur ? byId(peekNext()) : null, txt = t ? `Up next · ${t.title}${t.artist ? ' – ' + t.artist : ''}` : '';
     if (txt !== lastUp) { lastUp = txt; e.textContent = txt; }
   }
   let sentShuffle = null, sentRepeat = null;
@@ -524,9 +528,9 @@
     if (!nativeOK() || !bg.getState) return false;
     try {
       const st = await bg.getState(); if (!st || !st.active || !st.ids || !st.ids.length) return false;
-      const curId = st.ids[st.index], now = lib.find((t) => t.id === curId);
+      const curId = st.ids[st.index], now = byId(curId);
       if (!now) { bg.release().catch(() => {}); return false; } // that song is gone from the library
-      const ids = st.ids.filter((x) => lib.some((t) => t.id === x));
+      const ids = st.ids.filter((x) => !!byId(x));
       const last = LS.get('vibe.last', null); if (last && last.src) source = last.src;
       order = ids; orderVer++; nativeVer = ids.length === st.ids.length ? orderVer : -1; nativeLive = true; bgOn = true; repeat = st.repeat || 'None';
       cur = now; idx = ids.indexOf(curId); useNative();
@@ -576,8 +580,8 @@
   function autoPlay(id, listId, ids) { // a song picked in the car's browse tree; ids: the album / artist / favourites it was picked from
     if (!entitled.has('pro')) return;
     if (listId === '*all*') { source = { type: 'library', id: null }; if (!shuffle) shuffle = true; buildOrder(); if (order.length) playId(order[0], true); emit(); return; } // "Shuffle all"
-    if (!id || !lib.some((t) => t.id === id)) return;
-    const known = (ids || []).filter((x) => lib.some((t) => t.id === x));
+    if (!id || !!!byId(id)) return;
+    const known = (ids || []).filter((x) => !!byId(x));
     source = known.length ? { type: 'ids', ids: known } : listId && playlists.some((p) => p.id === listId) ? { type: 'playlist', id: listId } : { type: 'library', id: null };
     buildOrder(id); loadTrack(id, true);
   }
@@ -591,6 +595,21 @@
     if (!best.length) return;
     const top = best[0][1]; source = { type: 'library', id: null }; buildOrder(top.id); loadTrack(top.id, true);
   }
+  /* listening-history lists, from the play counts kept on this phone (nv.stats: "artist|title" -> { p: plays, l: last played }) */
+  function smartLists() {
+    const played = readJson('nv.stats', { tracks: {} }).tracks || {}, key = (t) => `${t.artist || ''}|${t.title}`.toLowerCase(), st = (t) => played[key(t)] || {};
+    const recent = lib.filter((t) => st(t).l).sort((x, y) => st(y).l - st(x).l).map((t) => t.id).slice(0, 50);
+    const most = lib.filter((t) => (st(t).p || 0) >= 2).sort((x, y) => (st(y).p || 0) - (st(x).p || 0)).map((t) => t.id).slice(0, 50);
+    const month = Date.now() - 30 * 86400e3; // "not played in a while": never, or not for a month; the longest-forgotten first
+    const stale = lib.filter((t) => !st(t).l || st(t).l < month).sort((x, y) => (st(x).l || 0) - (st(y).l || 0) || Math.random() - 0.5).map((t) => t.id).slice(0, 100);
+    return { recent, most, stale };
+  }
+  function playSmart(which) { // the library menu's "Most played" / "Not played in a while"
+    const ids = smartLists()[which];
+    if (!ids.length) { toast(which === 'most' ? 'Play a few songs more than once first' : 'You have played everything lately'); return; }
+    source = { type: 'ids', ids }; buildOrder(); playId(order[0], true);
+    toast(which === 'most' ? `Playing your ${ids.length} most played` : `Playing ${ids.length} songs you have not heard in a while`);
+  }
   let autoTimer = 0;
   function pushAuto() { // keep the car's browse tree in step with the library and playlists (debounced)
     if (!bg || !bg.setLibrary) return;
@@ -603,9 +622,8 @@
       const lists = pro ? playlists.map((p) => ({ id: p.id, name: p.name, ids: sourceIdsFor(p.id).slice(0, 500) })) : [];
       const favKeys = new Set(readJson('nv.favs', []).map((f) => f.id));
       const favs = pro ? lib.filter((t) => favKeys.has(key(t))).map((t) => t.id).slice(0, 500) : [];
-      const played = readJson('nv.stats', { tracks: {} }).tracks || {};
-      const recent = pro ? lib.filter((t) => played[key(t)] && played[key(t)].l).sort((x, y) => played[key(y)].l - played[key(x)].l).map((t) => t.id).slice(0, 50) : [];
-      bg.setLibrary({ songs, lists, favs, recent, grid: prefs.aagrid !== false }).catch(() => {});
+      const sm = smartLists(), last = LS.get('vibe.last', null);
+      bg.setLibrary({ songs, lists, favs, recent: pro ? sm.recent : [], most: pro ? sm.most : [], stale: pro ? sm.stale : [], last: pro && last ? last.id : '', grid: prefs.aagrid !== false }).catch(() => {});
     }, 1200);
   }
   window.addEventListener('vibe:library', pushAuto);
@@ -722,7 +740,7 @@
   const storeCfg = () => window.STORE_CONFIG || { items: {} };
   window.api = {
     setLoop: (a, b) => { if (nativeLive && audio === nd && bg.setLoop) bg.setLoop({ a: Math.round((a || 0) * 1000), b: Math.round((b || 0) * 1000) }).catch(() => {}); },
-    idleResume: () => { const l = LS.get('vibe.last', null), t = l && lib.find((x) => x.id === l.id); return t ? { title: t.title, artist: t.artist || '' } : null; }, // the idle card's "Resume" button
+    idleResume: () => { const l = LS.get('vibe.last', null), t = l && byId(l.id); return t ? { title: t.title, artist: t.artist || '' } : null; }, // the idle card's "Resume" button
     playRecent: (id) => { // a song tapped under "recently played" on the idle card (ids are "artist|title")
       const t = lib.find((x) => `${x.artist || ''}|${x.title}`.toLowerCase() === id) || lib.find((x) => id.endsWith(`|${x.title.toLowerCase()}`));
       if (t) { source = { type: 'library', id: null }; buildOrder(t.id); loadTrack(t.id, true); }
@@ -750,7 +768,7 @@
       } savePrefs();
       if (patch && ('aastart' in patch)) carSync();
       if (patch && 'carstart' in patch) { carSync(); if (prefs.carstart && bg && bg.carDevices) bg.carDevices().catch(() => {}); } // turning it on asks for Bluetooth access
-      if ('replaygain' in (patch || {}) || 'recordstop' in (patch || {})) pushFx();
+      if ('replaygain' in (patch || {}) || 'rgalbum' in (patch || {}) || 'recordstop' in (patch || {})) pushFx();
     },
     exportFile: async (f) => { // share sheet (save to Files / send to an app); falls back to the clipboard for text
       try {
@@ -762,6 +780,11 @@
       return { ok: false };
     },
     lyrics: (m) => fetchLyrics(m || {}),
+    carLyrics: (lines, shift) => { // timed lyrics for the line under the title on the Android Auto screen (the native player keeps time)
+      if (!bg || !bg.setLyrics) return;
+      const ok = lines && lines.length && cur && prefs.carlyrics !== false;
+      bg.setLyrics(ok ? { id: cur.id, times: lines.map((l) => l[0]), text: lines.map((l) => String(l[1] || '').slice(0, 120)), shift: Number(shift) || 0 } : {}).catch(() => {});
+    },
     toast: () => {}, sleep: (m) => setSleep([0, 5, 10, 15, 30, 45, 60, 90, 120].includes(m) ? m : 0),
     close: () => {}, minimize: () => {}, pin: () => {}, mini: () => {}, fullscreen: () => {},
     appNotes: async () => ({ version: window.APP_VERSION || '', text: window.RELEASE_NOTES || '' }),
@@ -993,7 +1016,7 @@
     const ids = order.slice(idx + 1, idx + 61);
     if (!cur || !ids.length) return empty(cur ? 'Nothing else is queued' : 'Play a song to see the queue');
     ids.forEach((id, n) => {
-      const t = lib.find((x) => x.id === id); if (!t) return;
+      const t = byId(id); if (!t) return;
       const pos = idx + 1 + n;
       const handle = document.createElement('button'); handle.className = 'star drag-h'; handle.title = 'Drag to reorder'; handle.setAttribute('aria-label', 'Drag to reorder');
       handle.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 9h14M5 15h14"/></svg>';
@@ -1018,7 +1041,7 @@
     const p = playlists.find((x) => x.id === id); if (!p || !sourceIdsFor(id).length) { toast('That playlist is empty'); return; }
     source = { type: 'playlist', id }; shuffle = !!shuf; buildOrder(); playId(order[0], true);
   }
-  const sourceIdsFor = (id) => (playlists.find((p) => p.id === id) || { ids: [] }).ids.filter((x) => lib.some((t) => t.id === x));
+  const sourceIdsFor = (id) => (playlists.find((p) => p.id === id) || { ids: [] }).ids.filter((x) => !!byId(x));
   function renderPlaylists() {
     listEl.textContent = '';
     if (!entitled.has('pro')) { $('lib-count').textContent = 'Playlists'; return lockedNotice('Playlists are part of NorwinVibe Pro.'); }
@@ -1039,7 +1062,7 @@
       bar2.append(ren, del); listEl.appendChild(bar2);
       const ids = sourceIdsFor(pl.id); if (!ids.length) return empty('Empty. Add songs with the + button on the Songs tab.');
       ids.forEach((id) => {
-        const t = lib.find((x) => x.id === id);
+        const t = byId(id);
         const row = songRow(t, [iconBtn('Remove from playlist', ICON_X, () => { pl.ids = pl.ids.filter((x) => x !== id); savePlaylists(); renderLibrary(); })]);
         row.onclick = () => { source = { type: 'playlist', id: pl.id }; buildOrder(id); loadTrack(id, true); };
         listEl.appendChild(row);
@@ -1075,8 +1098,30 @@
   $('lib-search-btn').onclick = (e) => { e.stopPropagation(); const on = !searchEl.classList.contains('show'); searchEl.classList.toggle('show', on); if (on) { if (libTab !== 'songs' && libTab !== 'favs') { libTab = 'songs'; openGroup = null; openList = null; renderLibrary(); } searchEl.focus(); } else { searchEl.value = ''; renderLibrary(); } };
   $('lib-menu-btn').onclick = (e) => { e.stopPropagation(); popMenu('', [
     ['Find my music', () => $('lib-add').click()], ['Add files', () => $('lib-pick').click()], ['Queue', () => { libTab = 'queue'; renderLibrary(); }],
-    ['Bring back removed songs', restoreRemoved], ['History & favourites', () => $('btn-history').click()], ['Settings', () => $('btn-settings').click()], ['Now playing', () => document.querySelectorAll('.pop.open').forEach((x) => x.classList.remove('open'))],
+    ['Play most played', () => playSmart('most')], ['Play songs not heard in a while', () => playSmart('stale')],
+    ['Bring back removed songs', restoreRemoved], ['Back up\u2026', () => $('btn-backup').click()], ['Restore from backup\u2026', () => $('btn-restore').click()], ['History & favourites', () => $('btn-history').click()], ['Settings', () => $('btn-settings').click()], ['Now playing', () => document.querySelectorAll('.pop.open').forEach((x) => x.classList.remove('open'))],
   ]); };
+  /* ---- backup & restore: the buttons are in Settings > About (extras.js, backup.js); this gives them the library and playlists,
+     and saves / opens the file with Android's own "save to" and "open" screens (the share sheet would only copy it to the clipboard) ---- */
+  Object.assign(window.api, {
+    backupInfo: async () => { await libReady; return { licenses: licenses.filter((k) => verifyLicense(k)), playlists: playlists.map((p) => ({ id: p.id, name: p.name, ids: p.ids.slice() })), songs: lib.map((t) => ({ id: t.id, artist: t.artist || '', title: t.title || '', album: t.album || '' })) }; },
+    backupApply: async (o) => { // the merged playlists (backup.js only ever adds to them)
+      if (!o || !Array.isArray(o.playlists)) return;
+      playlists = o.playlists.filter((p) => p && typeof p.name === 'string' && Array.isArray(p.ids)).map((p) => ({ id: String(p.id || newId()), name: p.name.slice(0, 60), ids: p.ids.filter((x) => typeof x === 'string') }));
+      savePlaylists(); pushAuto(); renderLibrary();
+    },
+  });
+  if (nativeOK() && bg.saveDocument && bg.openDocument) {
+    const shareOut = window.api.exportFile;
+    window.api.exportFile = async (f) => {
+      if (!f || !f.backup) return shareOut(f);
+      try { const r = await bg.saveDocument({ name: f.name, mime: f.mime || 'application/json', content: f.content }); return r && r.saved ? { ok: true } : { ok: false, canceled: true }; } catch { return { ok: false }; }
+    };
+    window.api.openFile = async () => {
+      try { const r = await bg.openDocument({ maxBytes: 8000000 }); return r && typeof r.text === 'string' ? { ok: true, text: r.text } : { ok: false, canceled: true }; }
+      catch (e) { return { ok: false, error: /too big/i.test((e && e.message) || '') ? 'That file is too big to be a NorwinVibe backup' : 'Could not open that file' }; }
+    };
+  }
   const tabsEl = $('lib-tabs');
   if (tabsEl) tabsEl.querySelectorAll('button').forEach((b) => { b.onclick = () => { libTab = b.dataset.v; openList = null; openGroup = null; renderLibrary(); }; });
   $('btn-library').onclick = (e) => { e.stopPropagation(); togglePop('library'); renderLibrary(); };
@@ -1107,7 +1152,7 @@
       if (fxActive()) { ensureGraph(); resumeCtx(); }
       applyEq(); return true;
     },
-    queue: () => order.map((id) => (lib.find((t) => t.id === id) || {}).title), // the order songs will play in (also used by tests)
+    queue: () => order.map((id) => (byId(id) || {}).title), // the order songs will play in (also used by tests)
     debug: () => ({ ctx: ctx ? ctx.state : null, eqGains: filters.map((f) => Math.round(f.gain.value * 10) / 10), deckGains: deckGain.map((g) => Math.round(g.gain.value * 100) / 100), active, playing: decks.map((d) => !d.paused), xfading, title: cur && cur.title }),
   };
 
@@ -1116,7 +1161,7 @@
   if (mp) {
     const q = (s) => mp.querySelector(s), mpPlay = q('.mp-play'), mpBar = q('.mp-bar i');
     const syncMini = () => {
-      const l = LS.get('vibe.last', null), shown = cur || (l && lib.find((x) => x.id === l.id)) || lib[0]; // before anything is loaded: what played last, else the first song
+      const l = LS.get('vibe.last', null), shown = cur || (l && byId(l.id)) || lib[0]; // before anything is loaded: what played last, else the first song
       if (!shown) return;
       const paused = !cur || audio.paused;
       q('.mp-title').textContent = shown.title; q('.mp-artist').textContent = shown.artist || 'Unknown artist';
@@ -1150,6 +1195,20 @@
     if (document.body.classList.contains('fullscreen') && typeof setMode === 'function') { setMode('none'); return; }
     if (lib.length) openLibrary(); else app.minimizeApp?.(); // from the player, Back goes to the library
   });
+  // one-tap activation: the thank-you page's "Open in NorwinVibe" button opens norwinvibe://redeem?key=... (src/redeemlink.js).
+  // Only the key is used, and it must pass the same signature check as a pasted key; developer keys are never taken from a link.
+  const pageLoaded = new Promise((res) => (document.readyState === 'complete' ? res() : window.addEventListener('load', res, { once: true })));
+  const redeemLink = async (url, quiet) => {
+    const key = window.RedeemLink && RedeemLink.keyFromUrl(url); if (!key) return;
+    await pageLoaded; // (so the message has somewhere to show)
+    const o = verifyLicense(key);
+    if (!o || !RedeemLink.SOLD.includes(o.item)) { toast('That unlock link is not valid or has expired.'); return; }
+    if (quiet && licenses.includes(key)) return; // the app was reopened from the same link: already done, say nothing
+    const r = await window.api.storeRedeem(key);
+    toast(r.ok ? RedeemLink.unlockedText(r.item) : r.error);
+  };
+  if (app && app.addListener) app.addListener('appUrlOpen', (e) => redeemLink(e && e.url, false)); // the app was already running
+  if (app && app.getLaunchUrl) app.getLaunchUrl().then((r) => redeemLink(r && r.url, true)).catch(() => {}); // the link started the app
   // size the record to the screen width
   const fit = () => { // size the record to the screen; in landscape it is the height that limits it
     const land = window.innerWidth > window.innerHeight;

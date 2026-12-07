@@ -101,29 +101,57 @@ if (bridge.ghost) {
 const saveOut = (name, mime, content, extra) => (bridge.exportFile ? bridge.exportFile({ name, mime, content, ...extra }) : Promise.resolve({ ok: false }));
 const toastResult = (r, what) => hud(r && r.ok ? (r.copied ? 'Copied to the clipboard' : `${what} saved`) : r && r.canceled ? 'Canceled' : 'Could not save');
 
-/* ---------- backup & restore ---------- */
-const BACKUP_PREFS = ['theme', 'bgart', 'record', 'speed', 'needle', 'viz', 'lyrics', 'toasts', 'fade', 'snap', 'autostart', 'autotheme', 'autoDay', 'autoEve', 'autoNight', 'fadeout', 'smartshuffle'];
-const backupKey = (k) => /^nv\./.test(k) || k === 'vibe.playlists' || k === 'vibe.fx'; // never licenses
-$('btn-backup').onclick = async () => {
-  const data = {};
-  for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (backupKey(k)) data[k] = localStorage.getItem(k); }
+/* ---------- backup & restore ----------
+   "Back up..." saves favourites, history, playlists (phone), listening stats, settings and license keys in one file; "Restore from
+   backup..." ADDS a file's contents to this device (Windows or phone). The file format, the checks and the merging are in backup.js. */
+const lsJson = (k) => { try { return JSON.parse(localStorage.getItem(k)); } catch { return undefined; } };
+function deviceId() { // a random name for this install, so a backup restored on the device that made it never doubles the stats
+  try { let d = localStorage.getItem('nv.device'); if (!/^[a-z0-9]{8,40}$/.test(d || '')) { d = Math.random().toString(36).slice(2, 10) + Date.now().toString(36); localStorage.setItem('nv.device', d); } return d; } catch { return ''; }
+}
+const backupMsg = (t) => { $('backup-msg').textContent = t; }; // textContent: nothing from a file is ever read as HTML
+async function backupState() { // what is on this device now (the host adds license keys, and on the phone the library and playlists)
   if (typeof saveStats === 'function') saveStats();
-  const prefs = {}; BACKUP_PREFS.forEach((k) => { if (P[k] !== undefined) prefs[k] = P[k]; });
-  const content = JSON.stringify({ app: 'NorwinVibe', v: 1, saved: new Date().toISOString(), prefs, data });
-  toastResult(await saveOut(`norwinvibe-backup-${new Date().toISOString().slice(0, 10)}.json`, 'application/json', content, { backup: true }), 'Backup');
+  const host = (bridge.backupInfo && (await bridge.backupInfo().catch(() => null))) || {};
+  return { favs: store.get('nv.favs'), history: store.get('nv.history'), stats: typeof stats === 'object' ? stats : lsJson('nv.stats'), device: deviceId(),
+    licenses: host.licenses || [], playlists: Array.isArray(host.playlists) ? host.playlists : null, songs: host.songs || [] };
+}
+$('sw-restore-prefs').onclick = () => { const b = $('sw-restore-prefs'), on = !b.classList.contains('on'); b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); };
+$('btn-backup').onclick = async () => {
+  const cur = await backupState(), ui = {};
+  Backup.UI_KEYS.forEach((k) => { const v = lsJson(k); if (v !== undefined && v !== null) ui[k] = v; });
+  const text = Backup.makeBackup({ ...cur, prefs: await bridge.prefs(), ui });
+  const r = await saveOut(`norwinvibe-backup-${new Date().toISOString().slice(0, 10)}.json`, 'application/json', text, { backup: true });
+  toastResult(r, 'Backup');
+  if (r && r.ok && !r.copied) backupMsg('Backup saved. Songs are not in it: on the other device, find your music first, then restore.');
 };
-$('btn-restore').onclick = () => $('restore-file').click();
-$('restore-file').onchange = async () => {
-  const f = $('restore-file').files[0]; $('restore-file').value = ''; if (!f) return;
-  try {
-    if (f.size > 8e6) throw new Error('too big');
-    const o = JSON.parse(await f.text());
-    if (!o || o.app !== 'NorwinVibe' || !o.data || typeof o.data !== 'object') throw new Error('not a backup');
-    if (!confirm('Restore this backup? It replaces your history, favourites, stats and look settings on this device.')) return;
-    for (const [k, v] of Object.entries(o.data)) if (backupKey(k) && typeof v === 'string' && v.length < 4e6) localStorage.setItem(k, v);
-    if (o.prefs && typeof o.prefs === 'object') { const p = {}; BACKUP_PREFS.forEach((k) => { if (o.prefs[k] !== undefined) p[k] = o.prefs[k]; }); bridge.setPrefs(p); }
-    hud('Backup restored'); setTimeout(() => location.reload(), 600);
-  } catch { hud('That is not a NorwinVibe backup'); }
+const pickBackup = () => new Promise((res) => { // { text } or { error } or null (canceled)
+  if (bridge.openFile) { bridge.openFile({ backup: true }).then((r) => res(r && r.ok ? { text: String(r.text || '') } : r && r.error ? { error: r.error } : null), () => res({ error: 'Could not open that file' })); return; }
+  const inp = $('restore-file'); // a plain browser (the demo): the page's own file picker
+  inp.onchange = async () => { const f = inp.files[0]; inp.value = ''; if (!f) return res(null); if (f.size > Backup.MAX_CHARS) return res({ error: 'That file is too big to be a NorwinVibe backup' }); res({ text: await f.text() }); };
+  inp.click();
+});
+$('btn-restore').onclick = async () => {
+  const got = await pickBackup(); if (!got) return;
+  let b; try { if (got.error) throw new Error(got.error); b = Backup.parseBackup(got.text); } catch (e) { hud('Not restored'); backupMsg(e.message); return; }
+  const settings = $('sw-restore-prefs').classList.contains('on'), d = b.data, when = new Date(b.created);
+  const has = `${d.favs.length} favourite${d.favs.length === 1 ? '' : 's'}, ${d.playlists.length} playlist${d.playlists.length === 1 ? '' : 's'} and stats for ${Object.keys(d.stats.tracks).length} song${Object.keys(d.stats.tracks).length === 1 ? '' : 's'}`;
+  if (!confirm(`Restore the backup${isNaN(when) ? '' : ` from ${when.toLocaleDateString()}`}?\n\nIt has ${has}. They are added to what is on this device; nothing here is deleted.${settings ? '\n\nYour settings will be replaced by the ones in the backup.' : ''}`)) return;
+  const m = Backup.mergeBackup({ ...(await backupState()), merged: store.get('nv.backups') }, b, { settings });
+  store.set('nv.favs', m.favs); store.set('nv.history', m.history); store.set('nv.backups', m.merged);
+  if (typeof saveStats === 'function') { stats = m.stats; statsDirty = true; saveStats(); } else store.set('nv.stats', m.stats); // pro.js keeps the stats in memory: replace them there too, or its next save would undo this
+  if (m.playlists && bridge.backupApply) await bridge.backupApply({ playlists: m.playlists }).catch(() => {});
+  let keys = 0; for (const k of m.licenses) { const r = await bridge.storeRedeem(k).catch(() => null); if (r && r.ok) keys++; } // each key is checked again, as if typed in
+  m.report.licenses = keys;
+  if (m.prefs) bridge.setPrefs(m.prefs); // the host only accepts known settings with allowed values
+  if (m.ui) {
+    for (const k of ['nv.ui', 'nv.looks', 'nv.lyroff']) if (m.ui[k] && typeof m.ui[k] === 'object' && !Array.isArray(m.ui[k])) mapSet(k, m.ui[k]);
+    if (typeof m.ui['nv.lyrGlobal'] === 'number' && Math.abs(m.ui['nv.lyrGlobal']) <= 5) { lyrGlobal = m.ui['nv.lyrGlobal']; try { localStorage.setItem('nv.lyrGlobal', String(lyrGlobal)); } catch {} showLyrGlobal(); }
+    if (m.ui['vibe.fx'] && window.vibeFx && window.vibeFx.set) window.vibeFx.set(m.ui['vibe.fx']); // phone equalizer (checks every value; needs Pro)
+  }
+  backupMsg(Backup.summary(m.report)); hud('Backup restored');
+  bridge.prefs().then((p) => { P = p; showPrefs(); }); // new keys can unlock things; restored settings show
+  $('btn-fav').classList.toggle('on', isFav(curId)); if (pops.history.classList.contains('open')) renderHistory();
+  if (pops.stats && pops.stats.classList.contains('open') && typeof renderStats === 'function') renderStats();
 };
 
 /* ---------- share / recap cards (Pro): a picture to post ---------- */

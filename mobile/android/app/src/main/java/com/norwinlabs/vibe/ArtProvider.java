@@ -40,7 +40,7 @@ public class ArtProvider extends ContentProvider {
         File out = new File(dir, name + ".jpg"), none = new File(dir, name + ".none");
         if (!out.exists()) {
             if (none.exists() && System.currentTimeMillis() - none.lastModified() < 24 * 3600 * 1000L) throw new FileNotFoundException(); // looked yesterday: no cover
-            AutoBrowserService.Song s = AutoBrowserService.song(c, id);
+            CarLibrary.Song s = AutoBrowserService.song(c, id);
             Bitmap bmp = s == null || s.path.isEmpty() ? null : read(s.path);
             if (bmp == null) { try { none.createNewFile(); none.setLastModified(System.currentTimeMillis()); } catch (Exception ignored) { } throw new FileNotFoundException(); }
             File tmp = new File(dir, name + ".tmp");

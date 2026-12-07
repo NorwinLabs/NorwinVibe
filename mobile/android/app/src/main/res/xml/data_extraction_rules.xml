@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12 and later: what goes into the Google account backup (cloud-backup) and onto a new phone when it is set up from
+     the old one (device-transfer). The same list as backup_rules.xml; see the notes there. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="music/" />
+        <exclude domain="file" path=".licensing/" />
+        <exclude domain="root" path=".licensing/" />
+        <exclude domain="root" path="cache/" />
+        <exclude domain="root" path="app_webview/Default/IndexedDB/" />
+        <exclude domain="root" path="app_webview/IndexedDB/" />
+        <exclude domain="root" path="app_webview/Default/GPUCache/" />
+        <exclude domain="root" path="app_webview/GPUCache/" />
+        <exclude domain="root" path="app_webview/Default/Service Worker/" />
+        <exclude domain="root" path="app_webview/BrowserMetrics/" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="music/" />
+        <exclude domain="file" path=".licensing/" />
+        <exclude domain="root" path=".licensing/" />
+        <exclude domain="root" path="cache/" />
+        <exclude domain="root" path="app_webview/Default/IndexedDB/" />
+        <exclude domain="root" path="app_webview/IndexedDB/" />
+        <exclude domain="root" path="app_webview/Default/GPUCache/" />
+        <exclude domain="root" path="app_webview/GPUCache/" />
+        <exclude domain="root" path="app_webview/Default/Service Worker/" />
+        <exclude domain="root" path="app_webview/BrowserMetrics/" />
+    </device-transfer>
+</data-extraction-rules>

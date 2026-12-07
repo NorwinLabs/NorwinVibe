@@ -11,7 +11,7 @@ fs.rmSync(www, { recursive: true, force: true });
 fs.mkdirSync(path.join(www, 'vendor'), { recursive: true });
 
 // 1. shared UI code: copied verbatim, so the desktop and phone apps stay in step
-for (const f of ['styles.css', 'features.css', 'titles.js', 'renderer.js', 'features.js', 'pro.js', 'extras.js', 'scratchfx.js', 'dancers.js', 'lrc.js', 'chapters.js']) fs.copyFileSync(path.join(shared, f), path.join(www, f));
+for (const f of ['styles.css', 'features.css', 'titles.js', 'renderer.js', 'features.js', 'pro.js', 'extras.js', 'scratchfx.js', 'dancers.js', 'lrc.js', 'chapters.js', 'redeemlink.js', 'backup.js']) fs.copyFileSync(path.join(shared, f), path.join(www, f));
 // 2. phone-only code
 for (const f of ['mobile.js', 'mobile.css']) fs.copyFileSync(path.join(mobile, 'src', f), path.join(www, f));
 // 3. vendored libraries (no CDN at runtime, so the app works offline)
@@ -89,7 +89,7 @@ sub('  <!-- theme store -->', `  <!-- mini player: sits at the bottom while a pa
   </div>
 
   <!-- theme store -->`);
-sub('<script src="titles.js"></script>', '<script src="vendor/nacl-fast.min.js"></script>\n<script src="vendor/jsmediatags.min.js"></script>\n<script src="config.js"></script>\n<script src="mobile.js"></script>\n<script src="titles.js"></script>');
+sub('<script src="titles.js"></script>', '<script src="vendor/nacl-fast.min.js"></script>\n<script src="vendor/jsmediatags.min.js"></script>\n<script src="config.js"></script>\n<script src="redeemlink.js"></script>\n<script src="mobile.js"></script>\n<script src="titles.js"></script>');
 fs.writeFileSync(path.join(www, 'index.html'), html);
 
 console.log('mobile/www ready');

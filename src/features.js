@@ -114,7 +114,7 @@ async function renderStore(focus) {
       const buy = document.createElement('button'); buy.className = 'act buy'; buy.textContent = `Buy \u00b7 ${it.price}`;
       buy.onclick = async () => {
         const r = await bridge.storeBuy(id);
-        storeMsg(r.ok ? 'Checkout opened in your browser. After paying, paste the license key you receive below.' : r.error);
+        storeMsg(r.ok ? 'Checkout opened in your browser. After paying, tap "Open in NorwinVibe" on the thank-you page, or paste the license key from your email below.' : r.error);
       };
       row.appendChild(buy);
     }
@@ -137,6 +137,8 @@ $('mail-send').onclick = async () => {
   const r = await bridge.storeRestore(email);
   storeMsg(r && r.ok ? 'If that email has a purchase, your keys are on their way.' : ((r && r.error) || 'Could not send right now. Try again later.'));
 };
+// one-tap activation on the desktop: main.js got a norwinvibe://redeem link and checked its key (the phone shows its own message in mobile.js)
+if (bridge.onRedeemed) bridge.onRedeemed((r) => { openStore(r.ok ? r.item : undefined); storeMsg(r.ok ? 'Unlocked! Thank you.' : r.error); hud(r.ok ? r.text : 'Not unlocked'); });
 bridge.onOwned((list) => {
   P.owned = list;
   // a licence change can also reset choices that are now locked (e.g. leaving dev mode), so take the saved preferences again
@@ -246,6 +248,7 @@ function clearLyrics(msg = '') {
   setLyrDot('none');
   lyr = { token: lyr.token + 1, lines: [], synced: false, idx: -1 };
   lyricEl.textContent = ''; lyricsBox.textContent = '';
+  if (bridge.carLyrics) bridge.carLyrics(null, 0); // (phone: the Android Auto lyric line)
   if (msg) { const n = document.createElement('div'); n.className = 'none'; n.textContent = msg; lyricsBox.appendChild(n); }
 }
 async function loadLyrics(m, d) {
@@ -262,6 +265,7 @@ async function loadLyrics(m, d) {
   const synced = res && res.synced ? parseLRC(res.synced) : [];
   if (synced.length) {
     lyr.synced = true; lyr.lines = synced.map((l) => ({ ...l }));
+    if (bridge.carLyrics) bridge.carLyrics(lyr.lines.map((l) => [l.t, l.text]), 0.25 + lyrOff + lyrGlobal - lyrBase); // the same timing as the line on screen
   } else if (res && res.plain) {
     lyr.lines = res.plain.split(/\r?\n/).map((text) => ({ t: null, text }));
   } else { clearLyrics('No lyrics found'); lyr.token = mine; return; }

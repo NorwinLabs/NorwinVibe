@@ -36,7 +36,7 @@ final class NativePlayer {
 
     /** One MediaPlayer plus its equalizer. */
     private static final class Deck {
-        MediaPlayer mp; Equalizer eq; LoudnessEnhancer le; BassBoost bb; Virtualizer vz; boolean aux = false; boolean ready = false; Runnable onReady;
+        Item item; MediaPlayer mp; Equalizer eq; LoudnessEnhancer le; BassBoost bb; Virtualizer vz; boolean aux = false; boolean ready = false; Runnable onReady;
         Float rgDb = null; float rg = 1f; // ReplayGain from the song's tags: rgDb is the raw value, rg the volume factor it becomes
         void release() {
             ready = false; onReady = null;
@@ -61,7 +61,7 @@ final class NativePlayer {
     private static int fadeFailedFor = -2, errorsInRow = 0;
     private static Deck main, outgoing, gap;     // gap: the next song, prepared early so it follows without a pause
     private static Item gapItem;
-    private static boolean gapSet = false, rgOn = true, slowOn = true;
+    private static boolean gapSet = false, rgOn = true, slowOn = true, rgAlbum = false; // rgAlbum: level per album instead of per song
     private static int gapFailedFor = -2;
     private static long loopA = 0, loopB = 0;       // A-B repeat of part of the song (ms); loopB 0 = off
     private static float speed = 1f;                 // playback speed, below 1 while the record slows to a stop / spins up
@@ -231,7 +231,7 @@ final class NativePlayer {
     /** Builds a MediaPlayer for `it`; `ready` runs once it is prepared. Null when the file cannot be opened. */
     private static Deck newDeck(Item it, Runnable ready) {
         final Deck d = new Deck();
-        d.onReady = ready;
+        d.onReady = ready; d.item = it;
         try {
             d.mp = new MediaPlayer();
             d.mp.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
@@ -416,7 +416,11 @@ final class NativePlayer {
 
     static void setDucked(boolean d) { ducked = d; applyVolume(); }
 
-    static void setFx(boolean pro_, boolean eq_, float[] g, int xf, boolean rg_, boolean slow_, String filter_) {
+    static void setFx(boolean pro_, boolean eq_, float[] g, int xf, boolean rg_, boolean slow_, String filter_, boolean rgAlbum_) {
+        if (rgAlbum_ != rgAlbum) { // per song <-> per album: read the levels again
+            rgAlbum = rgAlbum_;
+            for (Deck d : new Deck[]{ main, gap }) if (d != null && d.item != null) readGain(d.item, d);
+        }
         pro = pro_; eqOn = pro_ && eq_; xfade = pro_ ? Math.max(0, xf) : 0; rgOn = rg_; slowOn = slow_; filterName = filter_ == null ? "none" : filter_;
         for (int i = 0; i < 5 && g != null && i < g.length; i++) gains[i] = g[i];
         if (main != null) applyEq(main);
@@ -474,6 +478,7 @@ final class NativePlayer {
                 if (dur > xfade * 2500L && dur - pos <= xfade * 1000L + 250) beginFade();
             }
             if (playing && SystemClock.elapsedRealtime() - lastSync > 2000) push(false); // keeps the seek bar honest
+            if (playing && index >= 0 && index < queue.size()) MediaPlaybackService.lyricTick(queue.get(index).id, d.mp.getCurrentPosition()); // lyrics on the car screen
         } catch (Exception ignored) { }
     }
 
@@ -537,7 +542,8 @@ final class NativePlayer {
 
     private static void readGain(final Item it, final Deck d) { // off the main thread: it reads the start of the file
         new Thread(() -> {
-            final Float g = ReplayGain.read(it.path);
+            final boolean album = rgAlbum;
+            final Float g = ReplayGain.read(it.path, album);
             H.post(() -> { d.rgDb = g; applyRg(d); });
         }).start();
     }

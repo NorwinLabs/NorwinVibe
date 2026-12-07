@@ -3,3 +3,4 @@ node_modules/
 dist/
 PERSONAL.md
 .signing/
+.claude/worktrees/

@@ -2,51 +2,53 @@ package com.norwinlabs.vibe;
 
 import android.content.Context;
 import android.content.Intent;
-import android.media.MediaDescription;
-import android.media.browse.MediaBrowser;
 import android.media.session.MediaSession;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Process;
-import android.service.media.MediaBrowserService;
+import android.support.v4.media.MediaBrowserCompat;
+import android.support.v4.media.MediaDescriptionCompat;
+import android.support.v4.media.session.MediaSessionCompat;
+
+import androidx.media.MediaBrowserServiceCompat;
 
 import com.getcapacitor.JSArray;
 
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * Android Auto (and Google Assistant) media browsing. The web UI pushes a snapshot of the library
- * ({ songs: [{id, t, a, al, p, d}], lists: [{id, name, ids}], favs: [ids], recent: [ids], grid }) and this service turns it into
- * the car's browse tree: tabs for Home (Shuffle all, Favourites, Recently played, All songs), Albums, Artists and Playlists.
+ * Android Auto (and Google Assistant) media browsing. The web UI pushes a snapshot of the library (see {@link CarLibrary}) and this
+ * service turns it into the car's browse tree: tabs for Home (Continue, Shuffle all, Favourites, Recently played, Most played,
+ * Not played in a while, All songs), Albums, Artists and Playlists, plus search from the car screen.
  *
  * Large tiles (the default, "grid" in the snapshot): albums, artists and playlists show as big covers in a grid, the way the car
  * shows them for the big music apps; covers come from {@link ArtProvider}. Songs stay a list, which is easier to read while driving.
  *
  * Picking something goes to the web UI if it is running; with the app closed the native player plays it straight away.
+ * Built on MediaBrowserServiceCompat (androidx.media) because the car's search only reaches compat services.
  * Pro only: for free users the web UI pushes an empty snapshot.
  */
-public class AutoBrowserService extends MediaBrowserService {
+public class AutoBrowserService extends MediaBrowserServiceCompat {
     private static final String ROOT = "root", HOME = "home", ALBUMS = "albums", ARTISTS = "artists", LISTS = "lists",
-            SONGS = "songs", FAVS = "fav", RECENT = "recent", SHUFFLE_ALL = "*all*";
+            SONGS = "songs", FAVS = "fav", RECENT = "recent", MOST = "most", STALE = "stale", SHUFFLE_ALL = "*all*", RESUME = "*resume*";
     static final String SEP = "\u0001";
     private static final String PREFS = "vibe_auto";
     private static final int MAX_ITEMS = 500; // the car only shows so many anyway, and every item crosses to Android Auto in one go
 
-    // Android Auto's content-style hints (androidx.media.utils.MediaConstants, spelled out so no extra library is needed)
+    // Android Auto's content-style hints (androidx.media.utils.MediaConstants)
     private static final String STYLE_SUPPORTED = "android.media.browse.CONTENT_STYLE_SUPPORTED";
     private static final String STYLE_BROWSABLE = "android.media.browse.CONTENT_STYLE_BROWSABLE_HINT";
     private static final String STYLE_PLAYABLE = "android.media.browse.CONTENT_STYLE_PLAYABLE_HINT";
     private static final String STYLE_SINGLE = "android.media.browse.CONTENT_STYLE_SINGLE_ITEM_HINT";
+    private static final String SEARCH_SUPPORTED = "android.media.browse.SEARCH_SUPPORTED";
+    private static final String GROUP_TITLE = "android.media.browse.CONTENT_STYLE_GROUP_TITLE_HINT";
     private static final int LIST = 1, GRID = 2;
 
     static volatile boolean alive = false;
@@ -54,67 +56,14 @@ public class AutoBrowserService extends MediaBrowserService {
 
     /* ---------------- the library, as the car sees it ---------------- */
 
-    static final class Song { String id, title, artist, album, path; long dur; }
-    private static final class Model {
-        final Map<String, Song> songs = new LinkedHashMap<>();
-        final Map<String, List<String>> albums = new LinkedHashMap<>(), artists = new LinkedHashMap<>();
-        final List<String[]> lists = new ArrayList<>(); // [id, name]
-        final Map<String, List<String>> listIds = new LinkedHashMap<>();
-        final List<String> favs = new ArrayList<>(), recent = new ArrayList<>();
-        boolean grid = true;
-    }
-    private static volatile Model model;
+    private static volatile CarLibrary model;
     private static final Object LOCK = new Object();
-
-    private static List<String> ids(JSONArray a) {
-        List<String> out = new ArrayList<>();
-        for (int i = 0; a != null && i < a.length(); i++) out.add(a.optString(i));
-        return out;
-    }
-
-    private static Model parse(String json) {
-        Model m = new Model();
-        try {
-            JSONObject o = json == null || json.isEmpty() ? new JSONObject() : new JSONObject(json);
-            m.grid = o.optBoolean("grid", true);
-            JSONArray songs = o.optJSONArray("songs");
-            for (int i = 0; songs != null && i < songs.length(); i++) {
-                JSONObject t = songs.getJSONObject(i);
-                Song s = new Song();
-                s.id = t.optString("id"); s.title = t.optString("t"); s.artist = t.optString("a"); s.album = t.optString("al"); s.path = t.optString("p"); s.dur = t.optLong("d");
-                if (s.id.isEmpty()) continue;
-                m.songs.put(s.id, s);
-                if (!s.album.isEmpty()) { List<String> l = m.albums.get(s.album); if (l == null) m.albums.put(s.album, l = new ArrayList<>()); l.add(s.id); }
-                if (!s.artist.isEmpty()) { List<String> l = m.artists.get(s.artist); if (l == null) m.artists.put(s.artist, l = new ArrayList<>()); l.add(s.id); }
-            }
-            JSONArray lists = o.optJSONArray("lists");
-            for (int i = 0; lists != null && i < lists.length(); i++) {
-                JSONObject l = lists.getJSONObject(i);
-                String id = l.optString("id");
-                m.lists.add(new String[]{ id, l.optString("name") });
-                m.listIds.put(id, ids(l.optJSONArray("ids")));
-            }
-            m.favs.addAll(ids(o.optJSONArray("favs")));
-            m.recent.addAll(ids(o.optJSONArray("recent")));
-        } catch (Exception ignored) { }
-        // A-Z, like the library on the phone
-        sortKeys(m.albums); sortKeys(m.artists);
-        return m;
-    }
-
-    private static void sortKeys(Map<String, List<String>> map) {
-        List<String> keys = new ArrayList<>(map.keySet());
-        Collections.sort(keys, String.CASE_INSENSITIVE_ORDER);
-        Map<String, List<String>> sorted = new LinkedHashMap<>();
-        for (String k : keys) sorted.put(k, map.get(k));
-        map.clear(); map.putAll(sorted);
-    }
 
     private static java.io.File snapFile(Context c) { return new java.io.File(c.getFilesDir(), "auto.json"); }
 
-    /** The current library model, read from disk the first time (the car can connect before the app has run). */
-    static Model model(Context c) {
-        Model m = model;
+    /** The current library, read from disk the first time (the car can connect before the app has run). */
+    static CarLibrary model(Context c) {
+        CarLibrary m = model;
         if (m != null) return m;
         synchronized (LOCK) {
             if (model != null) return model;
@@ -127,18 +76,18 @@ public class AutoBrowserService extends MediaBrowserService {
                     json = new String(raw, "UTF-8");
                 } else json = c.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("snap", ""); // (older versions kept it here)
             } catch (Exception ignored) { }
-            model = parse(json);
+            model = CarLibrary.parse(json);
             return model;
         }
     }
 
-    static Song song(Context c, String id) { return id == null ? null : model(c).songs.get(id); }
+    static CarLibrary.Song song(Context c, String id) { return id == null ? null : model(c).songs.get(id); }
 
     /** Called by the plugin when the web UI has a new library snapshot. */
     static void setSnapshot(Context ctx, String json) {
         final Context app = ctx.getApplicationContext();
         final String snap = json == null ? "" : json;
-        model = parse(snap);
+        model = CarLibrary.parse(snap);
         new Thread(() -> { // the snapshot can be large: write it off the main thread
             java.io.File f = snapFile(app), tmp = new java.io.File(f.getPath() + ".tmp");
             try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) { out.write(snap.getBytes("UTF-8")); } catch (Exception e) { return; }
@@ -164,13 +113,14 @@ public class AutoBrowserService extends MediaBrowserService {
         alive = true;
         model(this);
         MediaSession s = MediaPlaybackService.ensureSession(this);
-        setSessionToken(s.getSessionToken());
+        setSessionToken(MediaSessionCompat.Token.fromToken(s.getSessionToken()));
     }
 
     @Override
     public void onDestroy() {
         alive = false;
         if (instance == this) instance = null;
+        MediaPlaybackService.carGone(); // lyrics come off the subtitle
         super.onDestroy();
     }
 
@@ -196,6 +146,7 @@ public class AutoBrowserService extends MediaBrowserService {
         Bundle extras = new Bundle();
         boolean grid = model(this).grid;
         extras.putBoolean(STYLE_SUPPORTED, true);
+        extras.putBoolean(SEARCH_SUPPORTED, true);
         extras.putInt(STYLE_BROWSABLE, grid ? GRID : LIST); // albums, artists, playlists: big covers
         extras.putInt(STYLE_PLAYABLE, LIST);                // songs: a list, easier to read at a glance
         return new BrowserRoot(ROOT, extras);
@@ -223,11 +174,11 @@ public class AutoBrowserService extends MediaBrowserService {
 
     /* ---------------- items ---------------- */
 
-    private MediaBrowser.MediaItem item(String id, String title, String sub, boolean playable, Uri icon, Bundle extras) {
-        MediaDescription.Builder d = new MediaDescription.Builder().setMediaId(id).setTitle(title).setSubtitle(sub);
+    private MediaBrowserCompat.MediaItem item(String id, String title, String sub, boolean playable, Uri icon, Bundle extras) {
+        MediaDescriptionCompat.Builder d = new MediaDescriptionCompat.Builder().setMediaId(id).setTitle(title).setSubtitle(sub);
         if (icon != null) d.setIconUri(icon);
         if (extras != null) d.setExtras(extras);
-        return new MediaBrowser.MediaItem(d.build(), playable ? MediaBrowser.MediaItem.FLAG_PLAYABLE : MediaBrowser.MediaItem.FLAG_BROWSABLE);
+        return new MediaBrowserCompat.MediaItem(d.build(), playable ? MediaBrowserCompat.MediaItem.FLAG_PLAYABLE : MediaBrowserCompat.MediaItem.FLAG_BROWSABLE);
     }
 
     private Uri art(String songId) { return songId == null ? null : ArtProvider.uri(this, songId); }
@@ -235,26 +186,29 @@ public class AutoBrowserService extends MediaBrowserService {
 
     /** A tile that opens a list of songs (Favourites, an album, ...): its songs show as a list even in large-tile mode. */
     private static Bundle songsInside() { Bundle b = new Bundle(); b.putInt(STYLE_PLAYABLE, LIST); return b; }
-    /** A big tile, for one item in a list (Shuffle all on Home). */
+    /** A big tile, for one item in a list (Continue and Shuffle all on Home). */
     private static Bundle bigTile() { Bundle b = new Bundle(); b.putInt(STYLE_SINGLE, GRID); return b; }
+    private static Bundle group(Bundle b, String title) { if (b == null) b = new Bundle(); b.putString(GROUP_TITLE, title); return b; }
 
     private static String count(int n) { return n == 1 ? "1 song" : n + " songs"; }
     private static String first(List<String> ids) { return ids == null || ids.isEmpty() ? null : ids.get(0); }
 
-    private void songs(List<MediaBrowser.MediaItem> out, Model m, String prefix, List<String> ids) {
+    private void songs(List<MediaBrowserCompat.MediaItem> out, CarLibrary m, String prefix, List<String> ids, String groupTitle) {
         for (int i = 0; ids != null && i < ids.size() && out.size() < MAX_ITEMS; i++) {
-            Song s = m.songs.get(ids.get(i));
+            CarLibrary.Song s = m.songs.get(ids.get(i));
             if (s == null) continue;
-            out.add(item(prefix + s.id, s.title, s.artist, true, art(s.id), null));
+            out.add(item(prefix + s.id, s.title, s.artist, true, art(s.id), groupTitle == null ? null : group(null, groupTitle)));
         }
     }
 
+    private String savedId() { return getSharedPreferences("vibe_queue", Context.MODE_PRIVATE).getString("id", null); }
+
     @Override
-    public void onLoadChildren(String parentId, Result<List<MediaBrowser.MediaItem>> result) {
+    public void onLoadChildren(String parentId, Result<List<MediaBrowserCompat.MediaItem>> result) {
         loaded.add(parentId);
-        List<MediaBrowser.MediaItem> out = new ArrayList<>();
+        List<MediaBrowserCompat.MediaItem> out = new ArrayList<>();
         try {
-            Model m = model(this);
+            CarLibrary m = model(this);
             if (ROOT.equals(parentId)) {
                 // the car shows these as tabs across the top (it takes up to four)
                 if (!m.songs.isEmpty()) out.add(item(HOME, "Home", null, false, null, null));
@@ -262,20 +216,28 @@ public class AutoBrowserService extends MediaBrowserService {
                 if (!m.artists.isEmpty()) out.add(item(ARTISTS, "Artists", null, false, null, null));
                 if (!m.lists.isEmpty()) out.add(item(LISTS, "Playlists", null, false, null, null));
             } else if (HOME.equals(parentId)) {
+                String r = m.resumeId(savedId());
+                if (r != null) { CarLibrary.Song s = m.songs.get(r); out.add(item(RESUME, "Continue: " + s.title, s.artist, true, art(r), bigTile())); }
                 out.add(item(SHUFFLE_ALL, "Shuffle all", count(m.songs.size()), true, res(R.drawable.ic_shuffle_on), bigTile()));
                 if (!m.favs.isEmpty()) out.add(item(FAVS, "Favourites", count(m.favs.size()), false, art(first(m.favs)), songsInside()));
                 if (!m.recent.isEmpty()) out.add(item(RECENT, "Recently played", count(m.recent.size()), false, art(first(m.recent)), songsInside()));
+                if (!m.most.isEmpty()) out.add(item(MOST, "Most played", count(m.most.size()), false, art(first(m.most)), songsInside()));
+                if (!m.stale.isEmpty()) out.add(item(STALE, "Not played in a while", count(m.stale.size()), false, art(first(m.stale)), songsInside()));
                 out.add(item(SONGS, "All songs", count(m.songs.size()), false, art(m.songs.isEmpty() ? null : m.songs.keySet().iterator().next()), songsInside()));
             } else if (SONGS.equals(parentId)) {
-                songs(out, m, "S", new ArrayList<>(m.songs.keySet()));
+                songs(out, m, "S", new ArrayList<>(m.songs.keySet()), null);
             } else if (FAVS.equals(parentId)) {
-                songs(out, m, "F", m.favs);
+                songs(out, m, "F", m.favs, null);
             } else if (RECENT.equals(parentId)) {
-                songs(out, m, "R", m.recent);
+                songs(out, m, "R", m.recent, null);
+            } else if (MOST.equals(parentId)) {
+                songs(out, m, "M", m.most, null);
+            } else if (STALE.equals(parentId)) {
+                songs(out, m, "N", m.stale, null);
             } else if (ALBUMS.equals(parentId)) {
                 for (Map.Entry<String, List<String>> e : m.albums.entrySet()) {
                     if (out.size() >= MAX_ITEMS) break;
-                    Song s = m.songs.get(first(e.getValue()));
+                    CarLibrary.Song s = m.songs.get(first(e.getValue()));
                     out.add(item("B" + e.getKey(), e.getKey(), s != null ? s.artist : count(e.getValue().size()), false, art(first(e.getValue())), songsInside()));
                 }
             } else if (ARTISTS.equals(parentId)) {
@@ -289,13 +251,33 @@ public class AutoBrowserService extends MediaBrowserService {
                     out.add(item("L" + l[0], l[1], count(ids == null ? 0 : ids.size()), false, art(first(ids)), songsInside()));
                 }
             } else if (parentId.startsWith("B")) {
-                songs(out, m, "b" + parentId.substring(1) + SEP, m.albums.get(parentId.substring(1)));
+                songs(out, m, "b" + parentId.substring(1) + SEP, m.albums.get(parentId.substring(1)), null);
             } else if (parentId.startsWith("C")) {
-                songs(out, m, "c" + parentId.substring(1) + SEP, m.artists.get(parentId.substring(1)));
+                songs(out, m, "c" + parentId.substring(1) + SEP, m.artists.get(parentId.substring(1)), null);
             } else if (parentId.startsWith("L")) {
                 String lid = parentId.substring(1);
-                songs(out, m, "T" + lid + SEP, m.listIds.get(lid));
+                songs(out, m, "T" + lid + SEP, m.listIds.get(lid), null);
             }
+        } catch (Exception ignored) { }
+        result.sendResult(out);
+    }
+
+    /** Search typed or spoken on the car screen: matching albums and artists (as tiles), then songs. */
+    @Override
+    public void onSearch(String query, Bundle extras, Result<List<MediaBrowserCompat.MediaItem>> result) {
+        List<MediaBrowserCompat.MediaItem> out = new ArrayList<>();
+        try {
+            CarLibrary m = model(this);
+            CarLibrary.Results r = m.search(query, 6, 60);
+            for (String a : r.albums) {
+                List<String> ids = m.albums.get(a); CarLibrary.Song s = m.songs.get(first(ids));
+                out.add(item("B" + a, a, s != null ? s.artist : "", false, art(first(ids)), group(songsInside(), "Albums")));
+            }
+            for (String a : r.artists) {
+                List<String> ids = m.artists.get(a);
+                out.add(item("C" + a, a, count(ids.size()), false, art(first(ids)), group(songsInside(), "Artists")));
+            }
+            songs(out, m, "Q", r.songs, "Songs");
         } catch (Exception ignored) { }
         result.sendResult(out);
     }
@@ -303,20 +285,24 @@ public class AutoBrowserService extends MediaBrowserService {
     /* ---------------- playing what was picked ---------------- */
 
     /**
-     * A tile or song picked in the car. Media ids: "*all*" (shuffle everything), "S"/"F"/"R" + songId (all songs / favourites /
-     * recently played), "b" + album / "c" + artist / "T" + playlistId, then SEP + songId.
+     * A tile or song picked in the car. Media ids: "*all*" (shuffle everything), "*resume*" (carry on), "S"/"F"/"R"/"M"/"N"/"Q" + songId
+     * (all songs / favourites / recently played / most played / not played in a while / a search result), "b" + album, "c" + artist or
+     * "T" + playlistId, then SEP + songId.
      */
     static void handlePlay(String mediaId) {
         Context c = MediaPlaybackService.appContext();
         if (mediaId == null || mediaId.isEmpty() || c == null) return;
-        Model m = model(c);
+        CarLibrary m = model(c);
         if (SHUFFLE_ALL.equals(mediaId)) { play(c, null, "*all*", new ArrayList<>(m.songs.keySet()), true); return; }
+        if (RESUME.equals(mediaId)) { resume(c); return; }
         if (mediaId.length() < 2) return;
         char k = mediaId.charAt(0); String rest = mediaId.substring(1);
         switch (k) {
-            case 'S': play(c, rest, null, null, false); return;
+            case 'S': case 'Q': play(c, rest, null, null, false); return;
             case 'F': play(c, rest, null, m.favs, false); return;
             case 'R': play(c, rest, null, m.recent, false); return;
+            case 'M': play(c, rest, null, m.most, false); return;
+            case 'N': play(c, rest, null, m.stale, false); return;
             default: break;
         }
         int sep = rest.indexOf(SEP);
@@ -327,23 +313,29 @@ public class AutoBrowserService extends MediaBrowserService {
         else if (k == 'T') play(c, id, key, null, false);
     }
 
+    /** "Continue": carry on with whatever was playing, exactly as the play button does. */
+    private static void resume(Context c) {
+        if (NativePlayer.engaged() || MediaServicePlugin.alive()) { MediaPlaybackService.command("play", 0); return; }
+        if (!MediaPlaybackService.startNative(c)) MediaServicePlugin.openApp(c, "aa");
+    }
+
     /**
      * id: the song to start with (null: a random one); list: a playlist id, or "*all*"; ids: the songs it was picked from.
      * The web UI plays it if it is running; otherwise the native player does, so the car works with the app closed.
      */
     private static void play(Context c, String id, String list, List<String> ids, boolean shuffleAll) {
         if (MediaServicePlugin.alive()) { MediaServicePlugin.dispatchPlay(id, list, null, ids); return; }
-        Model m = model(c);
+        CarLibrary m = model(c);
         List<String> pool = ids != null ? ids : list != null ? m.listIds.get(list) : new ArrayList<>(m.songs.keySet());
-        List<Song> queue = new ArrayList<>();
-        for (int i = 0; pool != null && i < pool.size(); i++) { Song s = m.songs.get(pool.get(i)); if (s != null && !s.path.isEmpty()) queue.add(s); }
-        Song start = id == null ? null : m.songs.get(id);
+        List<CarLibrary.Song> queue = new ArrayList<>();
+        for (int i = 0; pool != null && i < pool.size(); i++) { CarLibrary.Song s = m.songs.get(pool.get(i)); if (s != null && !s.path.isEmpty()) queue.add(s); }
+        CarLibrary.Song start = id == null ? null : m.songs.get(id);
         if (queue.isEmpty() || (start != null && start.path.isEmpty())) { MediaServicePlugin.dispatchPlay(id, list, null, ids); return; } // only the web player can open it: open the app
         if (shuffleAll || MediaPlaybackService.shuffleOn()) Collections.shuffle(queue);
         if (start != null) { queue.remove(start); queue.add(0, start); }
         final JSArray items = new JSArray();
         try {
-            for (Song s : queue) {
+            for (CarLibrary.Song s : queue) {
                 JSONObject o = new JSONObject();
                 o.put("id", s.id); o.put("path", s.path); o.put("title", s.title); o.put("artist", s.artist); o.put("album", s.album); o.put("dur", s.dur);
                 items.put(o);

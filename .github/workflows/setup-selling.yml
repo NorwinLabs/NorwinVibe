@@ -1,0 +1,153 @@
+name: Set up selling (Stripe + license worker)
+run-name: Set up selling (${{ inputs.mode }})
+
+# Manual only: Actions tab -> "Set up selling" -> Run workflow, and pick test or live.
+# Uses the SAME Stripe account as NorwinInventory: NorwinVibe's products, prices and Payment Links are created there, tagged
+# app=norwinvibe, and the license worker ignores every sale that is not tagged that way.
+#
+# 1. Deploys the license worker (worker/) to Cloudflare: "norwinvibe-licenses" for live, "norwinvibe-licenses-test" for test.
+# 2. Creates or reuses the Stripe products, prices and Payment Links (worker/setup/stripe-setup.mjs) and the webhook.
+# 3. Gives the worker its secrets: the webhook signing secret, the license signing key and the email key.
+# 4. live: opens a pull request that puts the Payment Links and the restore address in store.config.json.
+#    test: shows the test Payment Links in the run summary (pay with card 4242 4242 4242 4242).
+#
+# Repository secrets to add first (Settings -> Secrets and variables -> Actions -> New repository secret). Nothing is printed.
+#   STRIPE_LIVE_SECRET_KEY   the same sk_live_... (or a restricted rk_live_...) as NorwinInventory, from the Stripe dashboard
+#   STRIPE_TEST_SECRET_KEY   the test-mode one (sk_test_...)
+#   CLOUDFLARE_API_TOKEN     a token with "Edit Cloudflare Workers" (Workers Scripts + Workers KV) permissions
+#   CLOUDFLARE_ACCOUNT_ID    from the Cloudflare dashboard
+#   LICENSE_PRIVATE_KEY      contents of .licensing/private.pem (made by `node scripts/gen-keys.js`; pairs with licensing/public.pem)
+#   RESEND_API_KEY           re_... from resend.com, for emailing the keys
+# Repository variable (same page, Variables tab):
+#   LICENSE_FROM_EMAIL       e.g. NorwinVibe <licenses@your-domain.com>, a sender verified in Resend
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Stripe mode
+        type: choice
+        options: [test, live]
+        default: test
+
+permissions:
+  contents: write       # live: the branch with the new store.config.json
+  pull-requests: write  # live: the pull request for it
+
+concurrency:
+  group: setup-selling-${{ inputs.mode }}
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MODE: ${{ inputs.mode }}
+      WORKER_NAME: ${{ inputs.mode == 'live' && 'norwinvibe-licenses' || 'norwinvibe-licenses-test' }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Check the secrets are there (names only)
+        env:
+          STRIPE_KEY: ${{ inputs.mode == 'live' && secrets.STRIPE_LIVE_SECRET_KEY || secrets.STRIPE_TEST_SECRET_KEY }}
+          LICENSE_PRIVATE_KEY: ${{ secrets.LICENSE_PRIVATE_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          FROM_EMAIL: ${{ vars.LICENSE_FROM_EMAIL }}
+        run: |
+          missing=0
+          check() { if [ -n "$2" ]; then echo "  found    $1"; else echo "  MISSING  $1"; missing=1; fi; }
+          if [ "$MODE" = live ]; then check STRIPE_LIVE_SECRET_KEY "$STRIPE_KEY"; else check STRIPE_TEST_SECRET_KEY "$STRIPE_KEY"; fi
+          check CLOUDFLARE_API_TOKEN "$CLOUDFLARE_API_TOKEN"
+          check CLOUDFLARE_ACCOUNT_ID "$CLOUDFLARE_ACCOUNT_ID"
+          check LICENSE_PRIVATE_KEY "$LICENSE_PRIVATE_KEY"
+          check RESEND_API_KEY "$RESEND_API_KEY"
+          check "LICENSE_FROM_EMAIL (variable)" "$FROM_EMAIL"
+          if [ "$missing" = 1 ]; then echo "::error::Add the missing secrets / variable (see the top of this workflow file), then run it again."; exit 1; fi
+
+      - name: Install the worker's tools
+        working-directory: worker
+        run: npm ci || npm install
+
+      - name: Worker storage (KV) and settings
+        working-directory: worker
+        env:
+          FROM_EMAIL: ${{ vars.LICENSE_FROM_EMAIL }}
+        run: |
+          title="${WORKER_NAME}-KEYS"
+          id=$(npx wrangler kv namespace list | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const l=JSON.parse(s);const n=l.find(x=>x.title===process.argv[1]||x.title.endsWith("-"+process.argv[1]));console.log(n?n.id:"")})' "$title")
+          if [ -z "$id" ]; then
+            npx wrangler kv namespace create "$title" >/dev/null
+            id=$(npx wrangler kv namespace list | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const l=JSON.parse(s);const n=l.find(x=>x.title===process.argv[1]||x.title.endsWith("-"+process.argv[1]));console.log(n?n.id:"")})' "$title")
+          fi
+          [ -n "$id" ] || { echo "::error::Could not create the KV namespace"; exit 1; }
+          # only on this runner, never committed: the worker's name, its storage and the sender address
+          node -e '
+            const fs=require("fs"); let t=fs.readFileSync("wrangler.toml","utf8");
+            t=t.replace(/^name = .*/m, `name = "${process.env.WORKER_NAME}"`).replace(/REPLACE_WITH_KV_ID/, process.argv[1])
+               .replace(/^FROM_EMAIL = .*/m, "FROM_EMAIL = " + JSON.stringify(process.env.FROM_EMAIL));
+            fs.writeFileSync("wrangler.toml", t);' "$id"
+
+      - name: Deploy the license worker
+        id: deploy
+        working-directory: worker
+        run: |
+          npx wrangler deploy | tee deploy.log
+          url=$(grep -oE 'https://[A-Za-z0-9.-]+\.workers\.dev' deploy.log | head -1)
+          [ -n "$url" ] || { echo "::error::Could not find the worker's address in the deploy output"; exit 1; }
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+
+      - name: Stripe products, Payment Links and webhook (shared NorwinInventory account)
+        id: stripe
+        env:
+          STRIPE_SECRET_KEY: ${{ inputs.mode == 'live' && secrets.STRIPE_LIVE_SECRET_KEY || secrets.STRIPE_TEST_SECRET_KEY }}
+          STRIPE_MODE: ${{ inputs.mode }}
+          WORKER_URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          node worker/setup/stripe-setup.mjs "$RUNNER_TEMP/whsec" | tee "$RUNNER_TEMP/stripe.log"
+          tail -n 1 "$RUNNER_TEMP/stripe.log" > "$RUNNER_TEMP/links.json"
+
+      - name: The worker's secrets
+        working-directory: worker
+        env:
+          LICENSE_PRIVATE_KEY: ${{ secrets.LICENSE_PRIVATE_KEY }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+        run: |
+          npx wrangler secret put STRIPE_WEBHOOK_SECRET < "$RUNNER_TEMP/whsec" >/dev/null
+          printf '%s' "$LICENSE_PRIVATE_KEY" | npx wrangler secret put LICENSE_PRIVATE_KEY >/dev/null
+          printf '%s' "$RESEND_API_KEY" | npx wrangler secret put RESEND_API_KEY >/dev/null
+          rm -f "$RUNNER_TEMP/whsec"
+          echo "worker secrets set"
+
+      - name: Summary
+        run: |
+          {
+            echo "### Selling is set up ($MODE)"
+            echo "License worker: ${{ steps.deploy.outputs.url }}"
+            echo
+            node -e 'const j=require(process.argv[1]); for (const [k,v] of Object.entries(j.links)) console.log(`- ${k}: ${v}`)' "$RUNNER_TEMP/links.json"
+            if [ "$MODE" = test ]; then echo; echo "Test mode: pay with card 4242 4242 4242 4242, any future date, any CVC. The app is not changed."; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "live: pull request with the Payment Links in store.config.json"
+        if: inputs.mode == 'live'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node -e '
+            const fs=require("fs"); const j=require(process.argv[1]); const c=JSON.parse(fs.readFileSync("store.config.json","utf8"));
+            for (const [k,v] of Object.entries(j.links)) if (c.items[k]) c.items[k].checkoutUrl=v;
+            c.restoreUrl=j.restoreUrl; fs.writeFileSync("store.config.json", JSON.stringify(c,null,2)+"\n");' "$RUNNER_TEMP/links.json"
+          if git diff --quiet store.config.json; then echo "store.config.json already has these links"; exit 0; fi
+          branch="selling/store-links-${GITHUB_RUN_ID}"
+          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"; git add store.config.json
+          git commit -m "Store: live Stripe Payment Links and key restore address"
+          git push origin "$branch"
+          gh api repos/${{ github.repository }}/pulls -f title="Store: live Stripe Payment Links" -f head="$branch" -f base=main \
+            -f body="Made by the *Set up selling* workflow (live). Merging it ships the Buy buttons in the next release." --jq .html_url >> "$GITHUB_STEP_SUMMARY"
