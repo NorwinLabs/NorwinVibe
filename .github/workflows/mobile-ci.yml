@@ -77,6 +77,11 @@ jobs:
         working-directory: mobile/android
         run: ./gradlew assembleDebug --stacktrace
 
+      # Unit tests for the plain-Java parts (Android Auto library + search, lyric timing, ReplayGain tags): app/src/test
+      - name: Unit tests
+        working-directory: mobile/android
+        run: ./gradlew testDebugUnitTest --stacktrace
+
       # Release builds use a different build type, so check that it compiles as well. Unsigned here: no secrets in CI.
       - name: Compile release
         working-directory: mobile/android

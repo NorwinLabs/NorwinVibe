@@ -200,6 +200,10 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x android/gradlew
 
+      - name: Unit tests (a failing test stops the release)
+        working-directory: mobile/android
+        run: ./gradlew testDebugUnitTest --stacktrace
+
       - name: Build release APK
         working-directory: mobile/android
         env:

@@ -202,15 +202,52 @@ public class MediaPlaybackService extends Service {
     }
 
     /** Pro: keeps the session's song and play state up to date. */
-    private static void updateSession(Context ctx, Params p) {
-        ensureSession(ctx);
+    /* ---- lyrics on the car screen: the web UI sends the song's timed lyrics once; the native player's clock picks the line ---- */
+    private static volatile double[] lyrTimes; private static volatile String[] lyrText; private static volatile String lyrSong = "";
+    private static volatile String lyricLine = null; private static int lyrIdx = -2;
+    private static volatile double lyrShift = 0;
+    /** lines: null to clear. songId: the song they belong to (they are dropped when another song starts). shift: seconds to add (timing nudges). */
+    static void setLyrics(String songId, double[] times, String[] text, double shift) {
+        lyrSong = songId == null ? "" : songId; lyrTimes = times; lyrText = text; lyrShift = shift; lyrIdx = -2;
+        if (times == null && lyricLine != null) { lyricLine = null; refreshMeta(); }
+    }
+    /** Called by the native player a few times a second while it plays. */
+    static void lyricTick(String songId, long posMs) {
+        double[] t = lyrTimes; String[] x = lyrText;
+        if (t == null || x == null || !AutoBrowserService.alive) return; // only while the car is connected
+        if (!lyrSong.equals(songId)) { setLyrics(null, null, null, 0); return; } // a new song: its own lyrics will follow
+        int i = CarLibrary.lineAt(t, posMs / 1000.0 + lyrShift);
+        if (i == lyrIdx) return;
+        lyrIdx = i;
+        String line = i >= 0 && i < x.length ? x[i].trim() : null;
+        lyricLine = line == null || line.isEmpty() ? null : line;
+        refreshMeta();
+    }
+    /** The car disconnected: put the artist back. */
+    static void carGone() { if (lyricLine != null) { lyricLine = null; lyrIdx = -2; refreshMeta(); } }
+    private static void refreshMeta() {
+        Params p = lastP; Context c = appCtx;
+        if (p == null || c == null || session == null) return;
+        try { session.setMetadata(meta(p).build()); } catch (Exception ignored) { }
+    }
+    private static MediaMetadata.Builder meta(Params p) {
         MediaMetadata.Builder md = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, p.title)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, p.text)
                 .putString(MediaMetadata.METADATA_KEY_ALBUM, p.album)
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, p.duration);
+        String l = lyricLine;
+        if (l != null) { // the car shows the subtitle under the title: the lyric line, with the artist still in the artist slot
+            md.putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, p.title).putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, "\u266A " + l)
+              .putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, p.text);
+        }
         if (lastArt != null) md.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, lastArt);
-        session.setMetadata(md.build());
+        return md;
+    }
+
+    private static void updateSession(Context ctx, Params p) {
+        ensureSession(ctx);
+        session.setMetadata(meta(p).build());
         long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
                 | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
                 | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID | PlaybackState.ACTION_PLAY_FROM_SEARCH;

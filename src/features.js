@@ -246,6 +246,7 @@ function clearLyrics(msg = '') {
   setLyrDot('none');
   lyr = { token: lyr.token + 1, lines: [], synced: false, idx: -1 };
   lyricEl.textContent = ''; lyricsBox.textContent = '';
+  if (bridge.carLyrics) bridge.carLyrics(null, 0); // (phone: the Android Auto lyric line)
   if (msg) { const n = document.createElement('div'); n.className = 'none'; n.textContent = msg; lyricsBox.appendChild(n); }
 }
 async function loadLyrics(m, d) {
@@ -262,6 +263,7 @@ async function loadLyrics(m, d) {
   const synced = res && res.synced ? parseLRC(res.synced) : [];
   if (synced.length) {
     lyr.synced = true; lyr.lines = synced.map((l) => ({ ...l }));
+    if (bridge.carLyrics) bridge.carLyrics(lyr.lines.map((l) => [l.t, l.text]), 0.25 + lyrOff + lyrGlobal - lyrBase); // the same timing as the line on screen
   } else if (res && res.plain) {
     lyr.lines = res.plain.split(/\r?\n/).map((text) => ({ t: null, text }));
   } else { clearLyrics('No lyrics found'); lyr.token = mine; return; }

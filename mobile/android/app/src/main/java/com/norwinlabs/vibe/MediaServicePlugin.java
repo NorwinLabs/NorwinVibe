@@ -170,6 +170,21 @@ public class MediaServicePlugin extends Plugin {
         call.resolve();
     }
 
+    /** The current song's timed lyrics, for the line under the title on the Android Auto screen ({ id, times: [s], text: [line], shift }); no times clears them. */
+    @PluginMethod
+    public void setLyrics(PluginCall call) {
+        try {
+            com.getcapacitor.JSArray t = call.getArray("times"), x = call.getArray("text");
+            if (t == null || x == null || t.length() == 0 || t.length() != x.length()) { MediaPlaybackService.setLyrics(null, null, null, 0); call.resolve(); return; }
+            int n = Math.min(t.length(), 2000);
+            double[] times = new double[n]; String[] text = new String[n];
+            for (int i = 0; i < n; i++) { times[i] = t.getDouble(i); text[i] = x.optString(i, ""); }
+            Double shift = call.getDouble("shift");
+            MediaPlaybackService.setLyrics(call.getString("id", ""), times, text, shift == null ? 0 : shift);
+        } catch (Exception e) { MediaPlaybackService.setLyrics(null, null, null, 0); }
+        call.resolve();
+    }
+
     /** Shuffle / repeat changed in the web UI (so the lock screen and Android Auto buttons show the right state). */
     @PluginMethod
     public void setModes(PluginCall call) {
@@ -194,7 +209,7 @@ public class MediaServicePlugin extends Plugin {
         float[] g = new float[5];
         try { com.getcapacitor.JSArray a = call.getArray("gains"); for (int i = 0; i < 5 && a != null && i < a.length(); i++) g[i] = (float) a.getDouble(i); } catch (Exception ignored) { }
         Integer xf = call.getInt("xfade", 0);
-        NativePlayer.setFx(pro, eq, g, xf == null ? 0 : xf, !Boolean.FALSE.equals(call.getBoolean("rg", true)), !Boolean.FALSE.equals(call.getBoolean("slow", true)), call.getString("filter", "none"));
+        NativePlayer.setFx(pro, eq, g, xf == null ? 0 : xf, !Boolean.FALSE.equals(call.getBoolean("rg", true)), !Boolean.FALSE.equals(call.getBoolean("slow", true)), call.getString("filter", "none"), Boolean.TRUE.equals(call.getBoolean("rgAlbum", false)));
     }
 
     @PluginMethod
