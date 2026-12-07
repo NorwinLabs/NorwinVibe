@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('api', {
   onPin: (cb) => ipcRenderer.on('win:pin-changed', (_e, on) => cb(on)),
   onSleep: (cb) => ipcRenderer.on('sleep:state', (_e, t) => cb(t)),
   onOwned: (cb) => ipcRenderer.on('store:owned', (_e, l) => cb(l)),
+  onRedeemed: (cb) => ipcRenderer.on('store:redeemed', (_e, r) => cb(r)),
   storeInfo: () => ipcRenderer.invoke('store:info'),
   storeBuy: (id) => ipcRenderer.invoke('store:buy', id),
   storeRedeem: (key) => ipcRenderer.invoke('store:redeem', key),

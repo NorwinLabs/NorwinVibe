@@ -1,6 +1,8 @@
 // Sells NorwinVibe license keys: Stripe -> (this Worker) -> signed key emailed to the buyer.
 //   POST /stripe-webhook   Stripe `checkout.session.completed`: signs a key and emails it
-//   GET  /thanks?session_id=cs_...   page Stripe sends buyers to after paying; shows their key
+//   GET  /thanks?session_id=cs_...   page Stripe sends buyers to after paying: shows their key and an "Open in NorwinVibe" button
+//                                    (norwinvibe://redeem?key=..., which the app catches and unlocks itself; see src/redeemlink.js)
+//   POST /restore                    "Lost your key?": emails every key bought with that address again
 // Keys have the same format scripts/make-license.js makes: base64url(JSON) + '.' + base64url(ed25519 signature).
 
 const ITEMS = ['pro', 'cyberpunk', 'nightcity'];
@@ -25,9 +27,12 @@ export async function verifyStripe(body, header, secret, now = Date.now()) {
   return mac.length === parts.v1.length && [...mac].reduce((d, c, i) => d | (c.charCodeAt(0) ^ parts.v1.charCodeAt(i)), 0) === 0;
 }
 
+// The Stripe account is shared with other products (NorwinInventory...), so their purchases arrive here too. A sale is ours only if
+// its Payment Link carries metadata app = norwinvibe (plus item = pro / cyberpunk / nightcity), or its link id is listed in LINK_ITEMS.
 function itemFor(session, env) {
-  let item = session.metadata && session.metadata.item;
-  if (!item && session.payment_link) { try { item = JSON.parse(env.LINK_ITEMS || '{}')[session.payment_link]; } catch { /* bad JSON */ } }
+  const md = session.metadata || {};
+  let links = {}; try { links = JSON.parse(env.LINK_ITEMS || '{}') || {}; } catch { /* bad JSON */ }
+  const item = (md.app === 'norwinvibe' && md.item) || (session.payment_link && Object.hasOwn(links, session.payment_link) ? links[session.payment_link] : null);
   return ITEMS.includes(item) ? item : null;
 }
 
@@ -80,7 +85,7 @@ async function webhook(request, env) {
   const s = event.data.object;
   if (s.payment_status !== 'paid') return new Response('not paid yet'); // delayed methods send async_payment_succeeded later
   const item = itemFor(s, env);
-  if (!item) return new Response('unknown item', { status: 200 }); // not one of ours; 200 so Stripe stops retrying
+  if (!item) return new Response('not ours', { status: 200 }); // another product's sale (or an unknown item); 200 so Stripe stops retrying
   if (await env.KEYS.get(`order:${s.id}`)) return new Response('already sent');
   const key = await signLicense(env.LICENSE_PRIVATE_KEY, item, s.id);
   await env.KEYS.put(`order:${s.id}`, JSON.stringify({ item, key }));
@@ -90,13 +95,26 @@ async function webhook(request, env) {
   return new Response('ok');
 }
 
+// The link the "Open in NorwinVibe" button opens. The app takes ONLY the key from it and checks its signature like a pasted key.
+export const redeemLink = (key) => `norwinvibe://redeem?key=${encodeURIComponent(key)}`;
+const TRIES = 10; // the buyer can land here a moment before Stripe's webhook has made the key: re-check every 3 s, 10 times
+
 async function thanks(url, env) {
   const id = url.searchParams.get('session_id') || '';
-  const rec = /^cs_[A-Za-z0-9_]+$/.test(id) ? await env.KEYS.get(`order:${id}`) : null;
+  const ok = /^cs_[A-Za-z0-9_]+$/.test(id);
+  const rec = ok ? await env.KEYS.get(`order:${id}`) : null;
   const o = rec ? JSON.parse(rec) : null;
-  const page = (inner) => new Response(`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>NorwinVibe</title><body style="font:16px system-ui;max-width:560px;margin:10vh auto;padding:0 16px;background:#0c0c12;color:#fff">${inner}`, { headers: { 'Content-Type': 'text/html;charset=utf-8', 'Cache-Control': 'no-store' } });
-  if (!o) return page('<h2>Thanks!</h2><p>Your key is being prepared and will be emailed to you in a moment. You can refresh this page too.</p>');
-  return page(`<h2>Thanks for buying ${esc(NAMES[o.item])}!</h2><p>Your license key (a copy is on its way by email):</p><textarea readonly rows=5 style="width:100%;font:13px monospace" onclick="this.select()">${esc(o.key)}</textarea><p>Open NorwinVibe &rsaquo; Settings &rsaquo; Theme Store &rsaquo; Redeem and paste it.</p>`);
+  const page = (inner, head = '') => new Response(`<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>NorwinVibe</title>${head}<body style="font:16px system-ui;max-width:560px;margin:10vh auto;padding:0 16px;background:#0c0c12;color:#fff">${inner}`, { headers: { 'Content-Type': 'text/html;charset=utf-8', 'Cache-Control': 'no-store' } });
+  if (!o) {
+    const n = Math.max(0, Math.min(TRIES, parseInt(url.searchParams.get('n'), 10) || 0));
+    const again = ok && n < TRIES ? `<meta http-equiv=refresh content="3;url=/thanks?session_id=${esc(encodeURIComponent(id))}&amp;n=${n + 1}">` : '';
+    return page(`<h2>Thanks!</h2><p>Your key is being prepared${again ? ' &ndash; this page updates by itself in a moment' : ''}. It is also emailed to you, so you can close this page if it takes long. You can refresh this page too.</p>`, again);
+  }
+  return page(`<h2>Thanks for buying ${esc(NAMES[o.item])}!</h2>
+<p><a href="${esc(redeemLink(o.key))}" style="display:block;text-align:center;padding:18px;border-radius:14px;background:#7c5cff;color:#fff;font-size:20px;font-weight:600;text-decoration:none">Open in NorwinVibe</a></p>
+<p style="opacity:.8">That unlocks it in the app on this device. On another device, or if the button does nothing (an older NorwinVibe), paste the key in NorwinVibe &rsaquo; Settings &rsaquo; Theme Store &rsaquo; Redeem.</p>
+<p>Your license key (a copy has been emailed to you too):</p><textarea id=k readonly rows=5 style="width:100%;font:13px monospace" onclick="this.select()">${esc(o.key)}</textarea>
+<p><button onclick="navigator.clipboard.writeText(document.getElementById('k').value).then(()=>{this.textContent='Copied'})" style="padding:8px 16px;font:inherit">Copy key</button></p>`);
 }
 
 export { webhook, restore };
