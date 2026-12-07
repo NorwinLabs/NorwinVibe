@@ -1150,6 +1150,20 @@
     if (document.body.classList.contains('fullscreen') && typeof setMode === 'function') { setMode('none'); return; }
     if (lib.length) openLibrary(); else app.minimizeApp?.(); // from the player, Back goes to the library
   });
+  // one-tap activation: the thank-you page's "Open in NorwinVibe" button opens norwinvibe://redeem?key=... (src/redeemlink.js).
+  // Only the key is used, and it must pass the same signature check as a pasted key; developer keys are never taken from a link.
+  const pageLoaded = new Promise((res) => (document.readyState === 'complete' ? res() : window.addEventListener('load', res, { once: true })));
+  const redeemLink = async (url, quiet) => {
+    const key = window.RedeemLink && RedeemLink.keyFromUrl(url); if (!key) return;
+    await pageLoaded; // (so the message has somewhere to show)
+    const o = verifyLicense(key);
+    if (!o || !RedeemLink.SOLD.includes(o.item)) { toast('That unlock link is not valid or has expired.'); return; }
+    if (quiet && licenses.includes(key)) return; // the app was reopened from the same link: already done, say nothing
+    const r = await window.api.storeRedeem(key);
+    toast(r.ok ? RedeemLink.unlockedText(r.item) : r.error);
+  };
+  if (app && app.addListener) app.addListener('appUrlOpen', (e) => redeemLink(e && e.url, false)); // the app was already running
+  if (app && app.getLaunchUrl) app.getLaunchUrl().then((r) => redeemLink(r && r.url, true)).catch(() => {}); // the link started the app
   // size the record to the screen width
   const fit = () => { // size the record to the screen; in landscape it is the height that limits it
     const land = window.innerWidth > window.innerHeight;

@@ -22,6 +22,15 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- one-tap activation: the "Open in NorwinVibe" button after buying opens norwinvibe://redeem?key=...
+                 (handled in mobile.js; the key is still signature-checked like a pasted one) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="norwinvibe" android:host="redeem" />
+            </intent-filter>
+
         </activity>
 
         <!-- keeps music playing with the screen off -->
