@@ -89,6 +89,7 @@ public class MediaPlaybackService extends Service {
 
     static Context appContext() { return appCtx; }
     static boolean isRunning() { return running; }
+    static boolean shuffleOn() { return gShuffle; }
 
     private static volatile long askedAt = 0;
     /**
@@ -185,7 +186,7 @@ public class MediaPlaybackService extends Service {
                 @Override public void onSkipToPrevious() { command("prev", 0); }
                 @Override public void onSeekTo(long pos) { command("seekTo", pos); }
                 @Override public void onPlayFromMediaId(String mediaId, android.os.Bundle extras) { ensureStarted(appCtx, false); AutoBrowserService.handlePlay(mediaId); }
-                @Override public void onPlayFromSearch(String query, android.os.Bundle extras) { ensureStarted(appCtx, false); MediaServicePlugin.dispatchPlay(null, null, query == null ? "" : query); }
+                @Override public void onPlayFromSearch(String query, android.os.Bundle extras) { ensureStarted(appCtx, false); MediaServicePlugin.dispatchPlay(null, null, query == null ? "" : query, null); }
             });
             session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
             // Start in a paused, ready-to-play state (so Android Auto shows a player it can tap and press play on even before anything has played),
