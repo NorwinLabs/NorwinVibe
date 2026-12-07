@@ -34,10 +34,11 @@ public class MediaServicePlugin extends Plugin {
     protected void handleOnDestroy() { if (instance == this) instance = null; }
 
     private static String pendingId, pendingList, pendingQuery;
+    private static java.util.List<String> pendingIds;
     private static String pendingCar; private static long pendingCarAt; // pendingCar: what started it, "bt" (Bluetooth) or "aa" (Android Auto)
 
-    /** A song (or a voice search) chosen in Android Auto. If the web UI is not running, remember it and open the app. */
-    static void dispatchPlay(String id, String list, String query) {
+    /** A song (or a voice search) chosen in Android Auto; ids: the album / artist / favourites it was picked from. If the web UI is not running, remember it and open the app. */
+    static void dispatchPlay(String id, String list, String query, java.util.List<String> ids) {
         MediaServicePlugin p = instance;
         if (p != null) {
             JSObject o = new JSObject();
@@ -45,10 +46,11 @@ public class MediaServicePlugin extends Plugin {
             if (id != null) o.put("id", id);
             if (list != null) o.put("list", list);
             if (query != null) o.put("query", query);
+            if (ids != null) o.put("ids", new org.json.JSONArray(ids));
             p.notifyListeners("action", o, true);
             return;
         }
-        pendingId = id; pendingList = list; pendingQuery = query;
+        pendingId = id; pendingList = list; pendingQuery = query; pendingIds = ids;
         android.content.Context c = MediaPlaybackService.appContext();
         if (c != null) {
             try { c.startActivity(new android.content.Intent(c, MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)); } catch (Exception ignored) { }
@@ -104,8 +106,9 @@ public class MediaServicePlugin extends Plugin {
         if (pendingId != null) o.put("id", pendingId);
         if (pendingList != null) o.put("list", pendingList);
         if (pendingQuery != null) o.put("query", pendingQuery);
+        if (pendingIds != null) o.put("ids", new org.json.JSONArray(pendingIds));
         if (pendingCar != null && System.currentTimeMillis() - pendingCarAt < 10 * 60 * 1000) o.put("car", pendingCar); // only if the car connected a moment ago
-        pendingCar = null; pendingId = null; pendingList = null; pendingQuery = null;
+        pendingCar = null; pendingId = null; pendingList = null; pendingQuery = null; pendingIds = null;
         call.resolve(o);
     }
 

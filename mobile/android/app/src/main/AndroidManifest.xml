@@ -41,6 +41,13 @@
             </intent-filter>
         </service>
 
+        <!-- album covers for the Android Auto tiles (not exported: the car is granted access to read them) -->
+        <provider
+            android:name=".ArtProvider"
+            android:authorities="${applicationId}.art"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
         <!-- "start my music when I get in the car": a Bluetooth device connected -->
         <receiver
             android:name=".CarReceiver"

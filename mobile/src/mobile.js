@@ -397,7 +397,7 @@
     emit(); pushNative(true);
   }
   /* the play button with nothing loaded: carry on from what was playing last (its playlist if it came from one), else the library */
-  const rememberLast = () => { if (cur) LS.set('vibe.last', { src: source, id: cur.id }); };
+  const rememberLast = () => { if (cur) LS.set('vibe.last', { src: source, id: cur.id }); try { pushAuto(); } catch {} }; // (a new song: the car's "Recently played" moves on)
   function startPlayback() {
     if (!lib.length) { openLibrary(); return; }
     const last = LS.get('vibe.last', null);
@@ -560,6 +560,12 @@
       m.appendChild(b);
     });
     note('Tick your car. With nothing ticked, any paired car stereo or hands-free device counts.');
+    { // Android Auto (Pro): large tiles with album covers, or plain lists
+      const g = document.createElement('button'), label = () => `Android Auto screen: ${prefs.aagrid !== false ? 'Large tiles' : 'Lists'}`;
+      g.textContent = label(); g.onclick = () => { prefs.aagrid = prefs.aagrid === false; savePrefs(); pushAuto(); g.textContent = label(); };
+      m.appendChild(g);
+      if (!entitled.has('pro')) note('Browsing your music on the Android Auto screen comes with Pro.');
+    }
     if (!status.overlay) { const o = document.createElement('button'); o.className = 'new'; o.textContent = 'Let the app open itself\u2026'; o.onclick = () => { bg.carOverlaySettings(); m.remove(); }; m.appendChild(o); note('Needed so the music can start while the app is closed. Without it you get a "Tap to start" notification instead.'); }
     const done = document.createElement('button'); done.textContent = 'Done'; done.onclick = () => m.remove(); m.appendChild(done);
     document.getElementById('card').appendChild(m);
@@ -567,9 +573,12 @@
   { const bc = $('btn-car'); if (bc) bc.onclick = carMenu; }
 
   /* ---------- Android Auto / Assistant (Pro) ---------- */
-  function autoPlay(id, listId) { // a song picked in the car's browse tree
-    if (!entitled.has('pro') || !id || !lib.some((t) => t.id === id)) return;
-    source = listId && playlists.some((p) => p.id === listId) ? { type: 'playlist', id: listId } : { type: 'library', id: null };
+  function autoPlay(id, listId, ids) { // a song picked in the car's browse tree; ids: the album / artist / favourites it was picked from
+    if (!entitled.has('pro')) return;
+    if (listId === '*all*') { source = { type: 'library', id: null }; if (!shuffle) shuffle = true; buildOrder(); if (order.length) playId(order[0], true); emit(); return; } // "Shuffle all"
+    if (!id || !lib.some((t) => t.id === id)) return;
+    const known = (ids || []).filter((x) => lib.some((t) => t.id === x));
+    source = known.length ? { type: 'ids', ids: known } : listId && playlists.some((p) => p.id === listId) ? { type: 'playlist', id: listId } : { type: 'library', id: null };
     buildOrder(id); loadTrack(id, true);
   }
   function autoSearch(q) { // "Hey Google, play <song / artist> on NorwinVibe"
@@ -588,9 +597,15 @@
     clearTimeout(autoTimer);
     autoTimer = setTimeout(() => {
       const pro = entitled.has('pro');
-      const songs = pro ? lib.slice(0, 300).map((t) => ({ id: t.id, t: t.title, a: t.artist || '' })) : [];
-      const lists = pro ? playlists.map((p) => ({ id: p.id, name: p.name, ids: sourceIdsFor(p.id).slice(0, 200) })) : [];
-      bg.setLibrary({ songs, lists }).catch(() => {});
+      const key = (t) => `${t.artist || ''}|${t.title}`.toLowerCase();
+      // al: album, p: the file (the car shows its cover, and can play it with the app closed), d: length in seconds
+      const songs = pro ? lib.slice(0, 5000).map((t) => ({ id: t.id, t: t.title, a: t.artist || '', al: t.album || '', p: t.path || '', d: t.dur || 0 })) : [];
+      const lists = pro ? playlists.map((p) => ({ id: p.id, name: p.name, ids: sourceIdsFor(p.id).slice(0, 500) })) : [];
+      const favKeys = new Set(readJson('nv.favs', []).map((f) => f.id));
+      const favs = pro ? lib.filter((t) => favKeys.has(key(t))).map((t) => t.id).slice(0, 500) : [];
+      const played = readJson('nv.stats', { tracks: {} }).tracks || {};
+      const recent = pro ? lib.filter((t) => played[key(t)] && played[key(t)].l).sort((x, y) => played[key(y)].l - played[key(x)].l).map((t) => t.id).slice(0, 50) : [];
+      bg.setLibrary({ songs, lists, favs, recent, grid: prefs.aagrid !== false }).catch(() => {});
     }, 1200);
   }
   window.addEventListener('vibe:library', pushAuto);
@@ -598,7 +613,7 @@
     const a = e && e.action;
     if ((a === 'play' || a === 'toggle') && !cur) startPlayback();
     else if (a === 'play') audio.play(); else if (a === 'pause') audio.pause(); else if (a === 'toggle') (audio.paused ? audio.play() : audio.pause());
-    else if (a === 'playId') autoPlay(e.id, e.list);
+    else if (a === 'playId') autoPlay(e.id, e.list, e.ids);
     else if (a === 'playSearch') autoSearch(e.query);
     else if (a === 'carStart') libReady.then(() => carStart(e.src));
     else if (a === 'shuffle') window.api.cmd(`shuffle:${shuffle ? 0 : 1}`); // lock screen / Android Auto shuffle button
@@ -838,7 +853,7 @@
     let f = store.get('nv.favs');
     if (f.some((e) => e.id === favId(t))) { f = f.filter((e) => e.id !== favId(t)); toast('Removed from favourites'); }
     else { f.unshift({ id: favId(t), title: t.title, artist: t.artist || '', app: 'Library', ts: Date.now(), thumb: t.art || '' }); toast('Added to favourites'); }
-    store.set('nv.favs', f); if (cur && cur.id === t.id) $('btn-fav').classList.toggle('on', isFav(curId));
+    store.set('nv.favs', f); if (cur && cur.id === t.id) $('btn-fav').classList.toggle('on', isFav(curId)); pushAuto();
     if (libTab === 'favs') renderLibrary();
   }
   function popMenu(title, items) { // a little sheet of choices: items = [[label, fn, class?]]
@@ -1073,7 +1088,7 @@
   $('lib-play-all').onclick = () => playView(false);
   $('lib-shuffle-all').onclick = () => playView(true);
   carSync();
-  libReady.then(async () => { if (!(await restoreNative())) buildOrder(); renderLibrary(); if (lib.length && !document.querySelector('.pop.open')) openLibrary(); emit(); setTimeout(migrateBlobs, 8000); scanPhone(false); if (bg && bg.takePending) bg.takePending().then((p) => { if (p && p.id) autoPlay(p.id, p.list); else if (p && p.query != null) autoSearch(p.query); else if (p && p.car) carStart(p.car); }).catch(() => {}); }); // quiet rescan on launch (never prompts)
+  libReady.then(async () => { if (!(await restoreNative())) buildOrder(); renderLibrary(); if (lib.length && !document.querySelector('.pop.open')) openLibrary(); emit(); setTimeout(migrateBlobs, 8000); scanPhone(false); if (bg && bg.takePending) bg.takePending().then((p) => { if (p && (p.id || p.list === '*all*')) autoPlay(p.id, p.list, p.ids); else if (p && p.query != null) autoSearch(p.query); else if (p && p.car) carStart(p.car); }).catch(() => {}); }); // quiet rescan on launch (never prompts)
   document.addEventListener('click', (e) => { const m = document.getElementById('pl-menu'); if (m && !e.target.closest('#pl-menu') && !e.target.closest('.star')) m.remove(); });
 
   /* ================= what the shared UI (pro.js) needs from the audio engine ================= */
