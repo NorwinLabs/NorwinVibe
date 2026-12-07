@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android's automatic backup (Android 6 to 11; Android 12 and later read data_extraction_rules.xml, which has the same list).
+     Everything the app keeps is backed up to the user's Google account EXCEPT the items below, so a new phone gets back the
+     favourites, playlists, listening stats, settings and license keys (all kept in the web page's Local Storage under app_webview).
+     Google stops backing up an app whose data passes 25 MB, so the big things are left out:
+     - files/music: copies of songs added with "Add files" (can be gigabytes; songs are never part of a backup)
+     - the web page's IndexedDB: the music library index with cover pictures (passes 25 MB with a big library). The app
+       rebuilds it by scanning the phone when it starts, and playlists / favourites find their songs again (same file paths).
+     - caches (cover tiles for the car, a downloaded update, the web page's caches): rebuilt when needed
+     - .licensing: signing keys must never leave a device -->
+<full-backup-content>
+    <exclude domain="file" path="music/" />
+    <exclude domain="file" path=".licensing/" />
+    <exclude domain="root" path=".licensing/" />
+    <exclude domain="root" path="cache/" />
+    <exclude domain="root" path="app_webview/Default/IndexedDB/" />
+    <exclude domain="root" path="app_webview/IndexedDB/" />
+    <exclude domain="root" path="app_webview/Default/GPUCache/" />
+    <exclude domain="root" path="app_webview/GPUCache/" />
+    <exclude domain="root" path="app_webview/Default/Service Worker/" />
+    <exclude domain="root" path="app_webview/BrowserMetrics/" />
+</full-backup-content>

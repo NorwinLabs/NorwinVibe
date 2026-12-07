@@ -616,6 +616,15 @@ ipcMain.handle('file:export', async (_e, f) => { // save stats / pictures / back
   if (r.canceled || !r.filePath) return { ok: false, canceled: true };
   try { if (f.base64) fs.writeFileSync(r.filePath, Buffer.from(f.content, 'base64')); else fs.writeFileSync(r.filePath, f.content, 'utf8'); return { ok: true }; } catch { return { ok: false }; }
 });
+ipcMain.handle('file:open', async () => { // "Restore from backup...": pick a backup file; only its text goes back (backup.js checks it)
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile'], defaultPath: app.getPath('documents'), filters: [{ name: 'NorwinVibe backup', extensions: ['json'] }] });
+  if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
+  try {
+    if (fs.statSync(r.filePaths[0]).size > 8e6) return { ok: false, error: 'That file is too big to be a NorwinVibe backup' };
+    return { ok: true, text: fs.readFileSync(r.filePaths[0], 'utf8') };
+  } catch { return { ok: false, error: 'Could not open that file' }; }
+});
+ipcMain.handle('backup:info', () => ({ licenses: (prefs.licenses || []).filter((k) => verifyLicense(k)) })); // your license keys go in the backup (they are re-checked when restored)
 ipcMain.handle('pro:status', () => proStatus());
 ipcMain.on('art:rejected', (_e, key) => { if (lastArt && lastArt.key === key) lastArt.rejected = true; }); // the player decided it is a logo, not cover art
 ipcMain.on('screensaver:state', (_e, on) => {

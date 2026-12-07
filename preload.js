@@ -22,6 +22,8 @@ contextBridge.exposeInMainWorld('api', {
   updateCheck: () => ipcRenderer.invoke('update:check'),
   updateInstall: () => ipcRenderer.send('update:install'),
   exportFile: (f) => ipcRenderer.invoke('file:export', f),
+  openFile: () => ipcRenderer.invoke('file:open'),
+  backupInfo: () => ipcRenderer.invoke('backup:info'),
   ghost: (on) => ipcRenderer.send('win:ghost', !!on),
   onGhost: (cb) => ipcRenderer.on('ghost:state', (_e, on) => cb(!!on)),
   onScreensaver: (cb) => ipcRenderer.on('screensaver:request', () => cb()),

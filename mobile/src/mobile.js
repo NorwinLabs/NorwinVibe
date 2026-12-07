@@ -1075,8 +1075,29 @@
   $('lib-search-btn').onclick = (e) => { e.stopPropagation(); const on = !searchEl.classList.contains('show'); searchEl.classList.toggle('show', on); if (on) { if (libTab !== 'songs' && libTab !== 'favs') { libTab = 'songs'; openGroup = null; openList = null; renderLibrary(); } searchEl.focus(); } else { searchEl.value = ''; renderLibrary(); } };
   $('lib-menu-btn').onclick = (e) => { e.stopPropagation(); popMenu('', [
     ['Find my music', () => $('lib-add').click()], ['Add files', () => $('lib-pick').click()], ['Queue', () => { libTab = 'queue'; renderLibrary(); }],
-    ['Bring back removed songs', restoreRemoved], ['History & favourites', () => $('btn-history').click()], ['Settings', () => $('btn-settings').click()], ['Now playing', () => document.querySelectorAll('.pop.open').forEach((x) => x.classList.remove('open'))],
+    ['Bring back removed songs', restoreRemoved], ['Back up\u2026', () => $('btn-backup').click()], ['Restore from backup\u2026', () => $('btn-restore').click()], ['History & favourites', () => $('btn-history').click()], ['Settings', () => $('btn-settings').click()], ['Now playing', () => document.querySelectorAll('.pop.open').forEach((x) => x.classList.remove('open'))],
   ]); };
+  /* ---- backup & restore: the buttons are in Settings > About (extras.js, backup.js); this gives them the library and playlists,
+     and saves / opens the file with Android's own "save to" and "open" screens (the share sheet would only copy it to the clipboard) ---- */
+  Object.assign(window.api, {
+    backupInfo: async () => { await libReady; return { licenses: licenses.filter((k) => verifyLicense(k)), playlists: playlists.map((p) => ({ id: p.id, name: p.name, ids: p.ids.slice() })), songs: lib.map((t) => ({ id: t.id, artist: t.artist || '', title: t.title || '', album: t.album || '' })) }; },
+    backupApply: async (o) => { // the merged playlists (backup.js only ever adds to them)
+      if (!o || !Array.isArray(o.playlists)) return;
+      playlists = o.playlists.filter((p) => p && typeof p.name === 'string' && Array.isArray(p.ids)).map((p) => ({ id: String(p.id || newId()), name: p.name.slice(0, 60), ids: p.ids.filter((x) => typeof x === 'string') }));
+      savePlaylists(); pushAuto(); renderLibrary();
+    },
+  });
+  if (nativeOK() && bg.saveDocument && bg.openDocument) {
+    const shareOut = window.api.exportFile;
+    window.api.exportFile = async (f) => {
+      if (!f || !f.backup) return shareOut(f);
+      try { const r = await bg.saveDocument({ name: f.name, mime: f.mime || 'application/json', content: f.content }); return r && r.saved ? { ok: true } : { ok: false, canceled: true }; } catch { return { ok: false }; }
+    };
+    window.api.openFile = async () => {
+      try { const r = await bg.openDocument({ maxBytes: 8000000 }); return r && typeof r.text === 'string' ? { ok: true, text: r.text } : { ok: false, canceled: true }; }
+      catch (e) { return { ok: false, error: /too big/i.test((e && e.message) || '') ? 'That file is too big to be a NorwinVibe backup' : 'Could not open that file' }; }
+    };
+  }
   const tabsEl = $('lib-tabs');
   if (tabsEl) tabsEl.querySelectorAll('button').forEach((b) => { b.onclick = () => { libTab = b.dataset.v; openList = null; openGroup = null; renderLibrary(); }; });
   $('btn-library').onclick = (e) => { e.stopPropagation(); togglePop('library'); renderLibrary(); };
