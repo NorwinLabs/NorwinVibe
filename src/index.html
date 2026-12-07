@@ -222,7 +222,9 @@
       <h4>Privacy</h4>
       <button class="sw" data-pref="stats"><span>Share anonymous usage numbers <small>a random id, the app version and your country, so the developer can count installs and active users. No songs, name, email or IP address is kept.</small></span><i></i></button>
       <h4>Backup</h4>
-      <div class="act-row first"><button class="act" id="btn-backup" title="History, favourites, stats and looks">Export</button><button class="act" id="btn-restore">Import</button></div>
+      <div class="act-row first"><button class="act" id="btn-backup" title="Favourites, playlists, stats, settings and license keys in one file (not the songs themselves)">Back up&hellip;</button><button class="act" id="btn-restore" title="Adds a backup's favourites, playlists and stats to this device">Restore from backup&hellip;</button></div>
+      <button class="sw" id="sw-restore-prefs" aria-pressed="false"><span>Also restore settings <small>the backup's theme, looks and switches replace the ones here. Favourites, playlists and stats are always added, never replaced.</small></span><i></i></button>
+      <p class="hint" id="backup-msg"></p>
       <input type="file" id="restore-file" accept=".json,application/json" hidden>
       <div class="act-row"><button class="act" id="btn-tour">Show the tour</button></div>
       <h4 class="desk-only">Hotkeys</h4>
@@ -307,6 +309,7 @@
 <script src="renderer.js"></script>
 <script src="features.js"></script>
 <script src="pro.js"></script>
+<script src="backup.js"></script>
 <script src="extras.js"></script>
 <script src="dancers.js"></script>
 </body>
