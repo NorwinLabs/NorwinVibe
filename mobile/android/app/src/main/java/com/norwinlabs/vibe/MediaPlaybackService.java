@@ -161,6 +161,10 @@ public class MediaPlaybackService extends Service {
         }
     }
     static String repeatMode() { return gRepeat; }
+    /** The cover of the song playing (null if it has none): the fullscreen car player shows it. */
+    static Bitmap art() { return lastArt; }
+    /** The session's token, creating the session if needed, for the fullscreen car player's controls. */
+    static MediaSession.Token token(Context ctx) { return ensureSession(ctx).getSessionToken(); }
 
     /** The native player found the cover in the file's tags. */
     static void setArt(Context ctx, Bitmap bmp, Params p) {
@@ -354,7 +358,7 @@ public class MediaPlaybackService extends Service {
         boolean changed = gShuffle != shuffle || !gRepeat.equals(repeat == null ? "None" : repeat);
         gShuffle = shuffle; gRepeat = repeat == null ? "None" : repeat;
         saveModes(ctx);
-        if (changed) AutoBrowserService.modesChanged(); // the Home menu's Shuffle / Repeat labels
+        if (changed) { AutoBrowserService.modesChanged(); CarPlayerService.refresh(); } // the Home menu's Shuffle / Repeat labels, the fullscreen car player
         Params p = lastP;
         if (p == null || ctx == null) { // nothing played yet: still show the new state on the car's buttons
             if (session != null) try { session.setPlaybackState(state(lastPlaying, 0, gShuffle, gRepeat)); } catch (Exception ignored) { }
@@ -369,7 +373,7 @@ public class MediaPlaybackService extends Service {
         if (p.modes) { // the web UI's own state wins
             boolean changed = gShuffle != p.shuffle || !gRepeat.equals(p.repeat);
             gShuffle = p.shuffle; gRepeat = p.repeat; modesLoaded = true;
-            if (changed) { saveModes(ctx); AutoBrowserService.modesChanged(); }
+            if (changed) { saveModes(ctx); AutoBrowserService.modesChanged(); CarPlayerService.refresh(); }
         } else { loadModes(ctx); p.shuffle = gShuffle; p.repeat = gRepeat; }
         lastP = p;
         noteState(p.playing);

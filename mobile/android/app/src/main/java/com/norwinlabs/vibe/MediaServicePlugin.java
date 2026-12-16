@@ -195,6 +195,14 @@ public class MediaServicePlugin extends Plugin {
         call.resolve();
     }
 
+    /** The web UI's sleep timer changed (set on the phone, or passed on from the car): when it ends (ms), 0 for none. */
+    @PluginMethod
+    public void setSleep(PluginCall call) {
+        Long ends = call.getLong("ends", 0L);
+        SleepTimer.setFromApp(ends == null ? 0 : ends);
+        call.resolve();
+    }
+
     static boolean alive() { return instance != null; }
 
     /** Native player -> web UI ({ type: track | state | needjs | error, ... }). */

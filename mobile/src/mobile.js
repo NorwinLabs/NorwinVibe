@@ -636,6 +636,7 @@
     else if (a === 'carStart') libReady.then(() => carStart(e.src));
     else if (a === 'shuffle') window.api.cmd(`shuffle:${shuffle ? 0 : 1}`); // lock screen / Android Auto shuffle button
     else if (a === 'repeat') window.api.cmd(`repeat:${{ None: 'List', List: 'Track', Track: 'None' }[repeat] || 'None'}`); // ... and repeat: off > all > one
+    else if (a === 'sleep') { const m = Math.max(0, Math.min(240, e.position | 0)); setSleep(m); } // sleep timer picked in the car
     else if (a === 'duck') { if (!duckVol) { duckVol = audio.volume; setVol(duckVol * 0.3); } } // another app is speaking: lower the music
     else if (a === 'unduck') { if (duckVol) { setVol(duckVol); duckVol = 0; } }
     else if (a === 'next') next(); else if (a === 'prev') prev(); else if (a === 'seekTo') { audio.currentTime = (e.position || 0) / 1000; emit(); }
@@ -698,6 +699,7 @@
       sleepTimer = setTimeout(() => { if (!fade) audio.pause(); sleepEnds = 0; cb.sleep && cb.sleep(0); }, ms);
     }
     cb.sleep && cb.sleep(sleepEnds);
+    try { if (bg && bg.setSleep) bg.setSleep({ ends: sleepEnds }).catch(() => {}); } catch {} // the native side pauses on time too (app in the background, or closed) and shows it in the car
   }
 
   /* ================= in-app updates (GitHub releases) ================= */

@@ -38,7 +38,8 @@ import java.util.Set;
 public class AutoBrowserService extends MediaBrowserServiceCompat {
     private static final String ROOT = "root", HOME = "home", ALBUMS = "albums", ARTISTS = "artists", LISTS = "lists",
             SONGS = "songs", FAVS = "fav", RECENT = "recent", MOST = "most", STALE = "stale", SHUFFLE_ALL = "*all*", RESUME = "*resume*",
-            MODE_SHUFFLE = "*mode-shuffle*", MODE_REPEAT = "*mode-repeat*"; // the Shuffle / Repeat switches on Home
+            MODE_SHUFFLE = "*mode-shuffle*", MODE_REPEAT = "*mode-repeat*", // the Shuffle / Repeat switches on Home
+            SLEEP = "*sleep*", SLEEP_SET = "*sleep:"; // the sleep timer folder on Home, and its choices ("*sleep:30*"; 0 is off)
     static final String SEP = "\u0001";
     private static final String PREFS = "vibe_auto";
     private static final int MAX_ITEMS = 500; // the car only shows so many anyway, and every item crosses to Android Auto in one go
@@ -99,10 +100,10 @@ public class AutoBrowserService extends MediaBrowserServiceCompat {
     }
 
     private final Set<String> loaded = Collections.synchronizedSet(new HashSet<>());
-    static boolean isModeItem(String mediaId) { return MODE_SHUFFLE.equals(mediaId) || MODE_REPEAT.equals(mediaId); }
+    static boolean isModeItem(String mediaId) { return MODE_SHUFFLE.equals(mediaId) || MODE_REPEAT.equals(mediaId) || (mediaId != null && mediaId.startsWith(SLEEP_SET)); }
 
     /** Shuffle or repeat changed (from anywhere): redraw Home so its switches show the new state. */
-    static void modesChanged() { AutoBrowserService s = instance; if (s != null) { try { s.notifyChildrenChanged(HOME); } catch (Exception ignored) { } } }
+    static void modesChanged() { AutoBrowserService s = instance; if (s != null) { try { s.notifyChildrenChanged(HOME); s.notifyChildrenChanged(SLEEP); } catch (Exception ignored) { } } }
 
     private void refresh() {
         notifyChildrenChanged(ROOT);
@@ -232,11 +233,20 @@ public class AutoBrowserService extends MediaBrowserServiceCompat {
                 out.add(item(MODE_REPEAT, "List".equals(rp) ? "Repeat: All" : "Track".equals(rp) ? "Repeat: One song" : "Repeat: Off",
                         "Tap for " + ("None".equals(rp) ? "repeat all" : "List".equals(rp) ? "repeat one song" : "no repeat"), true,
                         res("Track".equals(rp) ? R.drawable.ic_repeat_one_on : "List".equals(rp) ? R.drawable.ic_repeat_on : R.drawable.ic_repeat), group(null, "Play mode")));
+                int left = SleepTimer.minutesLeft();
+                out.add(item(SLEEP, SleepTimer.label(), left > 0 ? "Tap to change or turn off" : "Pause the music after a while", false,
+                        res(R.drawable.ic_sleep), group(songsInside(), "Play mode")));
                 if (!m.favs.isEmpty()) out.add(item(FAVS, "Favourites", count(m.favs.size()), false, art(first(m.favs)), songsInside()));
                 if (!m.recent.isEmpty()) out.add(item(RECENT, "Recently played", count(m.recent.size()), false, art(first(m.recent)), songsInside()));
                 if (!m.most.isEmpty()) out.add(item(MOST, "Most played", count(m.most.size()), false, art(first(m.most)), songsInside()));
                 if (!m.stale.isEmpty()) out.add(item(STALE, "Not played in a while", count(m.stale.size()), false, art(first(m.stale)), songsInside()));
                 out.add(item(SONGS, "All songs", count(m.songs.size()), false, art(m.songs.isEmpty() ? null : m.songs.keySet().iterator().next()), songsInside()));
+            } else if (SLEEP.equals(parentId)) {
+                int left = SleepTimer.minutesLeft();
+                if (left > 0) out.add(item(SLEEP_SET + "0*", "Turn off", left + " min left now", true, res(R.drawable.ic_sleep), null));
+                for (int mins : SleepTimer.CHOICES)
+                    out.add(item(SLEEP_SET + mins + "*", mins < 60 ? mins + " minutes" : mins % 60 == 0 ? (mins / 60) + (mins == 60 ? " hour" : " hours") : (mins / 60.0) + " hours",
+                            "Pause the music then", true, res(R.drawable.ic_sleep), null));
             } else if (SONGS.equals(parentId)) {
                 songs(out, m, "S", new ArrayList<>(m.songs.keySet()), null);
             } else if (FAVS.equals(parentId)) {
@@ -310,6 +320,10 @@ public class AutoBrowserService extends MediaBrowserServiceCompat {
         if (RESUME.equals(mediaId)) { resume(c); return; }
         if (MODE_SHUFFLE.equals(mediaId)) { MediaPlaybackService.toggleMode("shuffle"); return; }
         if (MODE_REPEAT.equals(mediaId)) { MediaPlaybackService.toggleMode("repeat"); return; }
+        if (mediaId.startsWith(SLEEP_SET)) {
+            try { SleepTimer.setMinutes(Integer.parseInt(mediaId.substring(SLEEP_SET.length(), mediaId.length() - 1))); } catch (NumberFormatException ignored) { }
+            return;
+        }
         if (mediaId.length() < 2) return;
         char k = mediaId.charAt(0); String rest = mediaId.substring(1);
         switch (k) {
