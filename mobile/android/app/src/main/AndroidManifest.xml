@@ -52,6 +52,19 @@
             </intent-filter>
         </service>
 
+        <!-- Android Auto: "NorwinVibe Player", a now-playing screen that fills the car's display (Car App Library) -->
+        <service
+            android:name=".CarPlayerService"
+            android:exported="true"
+            android:label="@string/car_player_name"
+            android:icon="@mipmap/ic_launcher">
+            <intent-filter>
+                <action android:name="androidx.car.app.CarAppService" />
+                <category android:name="androidx.car.app.category.IOT" />
+            </intent-filter>
+        </service>
+        <meta-data android:name="androidx.car.app.minCarApiLevel" android:value="1" />
+
         <!-- album covers for the Android Auto tiles (not exported: the car is granted access to read them) -->
         <provider
             android:name=".ArtProvider"
