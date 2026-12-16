@@ -137,12 +137,30 @@ public class MediaPlaybackService extends Service {
                 case "seekTo": NativePlayer.seek(pos); break;
                 case "duck": NativePlayer.setDucked(true); break;
                 case "unduck": NativePlayer.setDucked(false); break;
-                case "shuffle": case "repeat": MediaServicePlugin.dispatch(a, 0); break; // the web UI owns the play order and the repeat mode
                 default: break;
             }
         });
         else MediaServicePlugin.dispatch(a, pos);
     }
+
+    /**
+     * Shuffle / repeat pressed (lock screen, notification, the Android Auto player or its Home menu). The web UI owns the play order when
+     * it is running and answers with setModes; with the app closed (the car started the music natively) the native player does it here.
+     */
+    static void toggleMode(String which) {
+        if (MediaServicePlugin.alive()) { MediaServicePlugin.dispatch(which, 0); return; }
+        Context c = appCtx;
+        if ("shuffle".equals(which)) {
+            final boolean on = !gShuffle;
+            NativePlayer.post(() -> NativePlayer.setShuffle(on));
+            setModes(c, on, gRepeat);
+        } else if ("repeat".equals(which)) {
+            final String next = "None".equals(gRepeat) ? "List" : "List".equals(gRepeat) ? "Track" : "None"; // off > all > one > off
+            NativePlayer.post(() -> NativePlayer.setRepeat(next));
+            setModes(c, gShuffle, next);
+        }
+    }
+    static String repeatMode() { return gRepeat; }
 
     /** The native player found the cover in the file's tags. */
     static void setArt(Context ctx, Bitmap bmp, Params p) {
@@ -181,20 +199,21 @@ public class MediaPlaybackService extends Service {
                     if (!startNative(appCtx)) MediaServicePlugin.openApp(appCtx, "aa"); // the app is not running: carry on natively, or open it
                 }
                 @Override public void onPause() { command("pause", 0); }
-                @Override public void onCustomAction(String action, android.os.Bundle extras) { if ("shuffle".equals(action) || "repeat".equals(action)) command(action, 0); } // lock screen / Android Auto buttons
+                @Override public void onCustomAction(String action, android.os.Bundle extras) { if ("shuffle".equals(action) || "repeat".equals(action)) toggleMode(action); } // lock screen / Android Auto buttons
                 @Override public void onSkipToNext() { command("next", 0); }
                 @Override public void onSkipToPrevious() { command("prev", 0); }
                 @Override public void onSeekTo(long pos) { command("seekTo", pos); }
-                @Override public void onPlayFromMediaId(String mediaId, android.os.Bundle extras) { ensureStarted(appCtx, false); AutoBrowserService.handlePlay(mediaId); }
+                @Override public void onPlayFromMediaId(String mediaId, android.os.Bundle extras) {
+                    if (AutoBrowserService.isModeItem(mediaId)) { AutoBrowserService.handlePlay(mediaId); return; } // Shuffle / Repeat on the car's Home menu: no need to start anything
+                    ensureStarted(appCtx, false); AutoBrowserService.handlePlay(mediaId);
+                }
                 @Override public void onPlayFromSearch(String query, android.os.Bundle extras) { ensureStarted(appCtx, false); MediaServicePlugin.dispatchPlay(null, null, query == null ? "" : query, null); }
             });
             session.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
-            // Start in a paused, ready-to-play state (so Android Auto shows a player it can tap and press play on even before anything has played),
-            // and let the car's "open on the phone" go to the app
-            session.setPlaybackState(new PlaybackState.Builder()
-                    .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
-                            | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID | PlaybackState.ACTION_PLAY_FROM_SEARCH)
-                    .setState(PlaybackState.STATE_PAUSED, 0, 0f).build());
+            loadModes(appCtx);
+            // Start in a paused, ready-to-play state (so Android Auto shows a player it can tap and press play on even before anything has played,
+            // with its shuffle and repeat buttons), and let the car's "open on the phone" go to the app
+            session.setPlaybackState(state(false, 0, gShuffle, gRepeat));
             session.setSessionActivity(PendingIntent.getActivity(appCtx, 1, new Intent(appCtx, MainActivity.class).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
             session.setActive(true);
         }
@@ -248,15 +267,35 @@ public class MediaPlaybackService extends Service {
     private static void updateSession(Context ctx, Params p) {
         ensureSession(ctx);
         session.setMetadata(meta(p).build());
+        session.setPlaybackState(state(p.playing, p.position, p.shuffle, p.repeat));
+    }
+
+    /** The play state the lock screen and Android Auto show, always with the shuffle and repeat buttons (the car puts them beside the controls). */
+    private static PlaybackState state(boolean playing, long pos, boolean shuffle, String repeat) {
         long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE | PlaybackState.ACTION_PLAY_PAUSE
                 | PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS | PlaybackState.ACTION_SEEK_TO
                 | PlaybackState.ACTION_PLAY_FROM_MEDIA_ID | PlaybackState.ACTION_PLAY_FROM_SEARCH;
-        session.setPlaybackState(new PlaybackState.Builder()
+        return new PlaybackState.Builder()
                 .setActions(actions)
-                .addCustomAction(new PlaybackState.CustomAction.Builder("shuffle", p.shuffle ? "Shuffle on" : "Shuffle off", p.shuffle ? R.drawable.ic_shuffle_on : R.drawable.ic_shuffle).build())
-                .addCustomAction(new PlaybackState.CustomAction.Builder("repeat", "Track".equals(p.repeat) ? "Repeat one" : "List".equals(p.repeat) ? "Repeat all" : "Repeat off", repeatIcon(p.repeat)).build())
-                .setState(p.playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, p.position, p.playing ? 1f : 0f)
-                .build());
+                .addCustomAction(new PlaybackState.CustomAction.Builder("shuffle", shuffle ? "Shuffle on" : "Shuffle off", shuffle ? R.drawable.ic_shuffle_on : R.drawable.ic_shuffle).build())
+                .addCustomAction(new PlaybackState.CustomAction.Builder("repeat", repeatLabel(repeat), repeatIcon(repeat)).build())
+                .setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED, pos, playing ? 1f : 0f)
+                .build();
+    }
+    static String repeatLabel(String mode) { return "Track".equals(mode) ? "Repeat one" : "List".equals(mode) ? "Repeat all" : "Repeat off"; }
+
+    /* shuffle / repeat are remembered, so the car's buttons are right after the phone restarts the app (the web UI starts with shuffle on) */
+    private static boolean modesLoaded = false;
+    private static void loadModes(Context c) {
+        if (modesLoaded || c == null) return;
+        modesLoaded = true;
+        SharedPreferences sp = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        gShuffle = sp.getBoolean("shuffle", true); gRepeat = sp.getString("repeat", "None");
+    }
+    private static void saveModes(Context c) {
+        if (c == null) return;
+        modesLoaded = true;
+        c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("shuffle", gShuffle).putString("repeat", gRepeat).apply();
     }
 
     private static int repeatIcon(String mode) { return "Track".equals(mode) ? R.drawable.ic_repeat_one_on : "List".equals(mode) ? R.drawable.ic_repeat_on : R.drawable.ic_repeat; }
@@ -286,7 +325,7 @@ public class MediaPlaybackService extends Service {
         b.addAction(act(ctx, android.R.drawable.ic_media_previous, "Previous", ACTION_PREV, 1));
         b.addAction(act(ctx, p.playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play, p.playing ? "Pause" : "Play", ACTION_TOGGLE, 2));
         b.addAction(act(ctx, android.R.drawable.ic_media_next, "Next", ACTION_NEXT, 3));
-        b.addAction(act(ctx, repeatIcon(p.repeat), "Track".equals(p.repeat) ? "Repeat one" : "List".equals(p.repeat) ? "Repeat all" : "Repeat off", ACTION_REPEAT, 5));
+        b.addAction(act(ctx, repeatIcon(p.repeat), repeatLabel(p.repeat), ACTION_REPEAT, 5));
         b.setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(1, 2, 3));
         return b.build();
     }
@@ -312,16 +351,26 @@ public class MediaPlaybackService extends Service {
     private static volatile Params lastP;
     /** The web UI changed shuffle / repeat: remember it and redraw the notification, lock screen and Android Auto buttons. */
     static void setModes(Context ctx, boolean shuffle, String repeat) {
+        boolean changed = gShuffle != shuffle || !gRepeat.equals(repeat == null ? "None" : repeat);
         gShuffle = shuffle; gRepeat = repeat == null ? "None" : repeat;
+        saveModes(ctx);
+        if (changed) AutoBrowserService.modesChanged(); // the Home menu's Shuffle / Repeat labels
         Params p = lastP;
-        if (p == null || ctx == null) return;
+        if (p == null || ctx == null) { // nothing played yet: still show the new state on the car's buttons
+            if (session != null) try { session.setPlaybackState(state(lastPlaying, 0, gShuffle, gRepeat)); } catch (Exception ignored) { }
+            return;
+        }
         p.playing = lastPlaying; p.shuffle = gShuffle; p.repeat = gRepeat; // a redraw only: it must not touch the play-state bookkeeping
         Notification n = apply(ctx, p);
         if (running) ((NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE)).notify(NOTIFICATION_ID, n);
     }
 
     static void update(Context ctx, Params p) {
-        if (p.modes) { gShuffle = p.shuffle; gRepeat = p.repeat; } else { p.shuffle = gShuffle; p.repeat = gRepeat; }
+        if (p.modes) { // the web UI's own state wins
+            boolean changed = gShuffle != p.shuffle || !gRepeat.equals(p.repeat);
+            gShuffle = p.shuffle; gRepeat = p.repeat; modesLoaded = true;
+            if (changed) { saveModes(ctx); AutoBrowserService.modesChanged(); }
+        } else { loadModes(ctx); p.shuffle = gShuffle; p.repeat = gRepeat; }
         lastP = p;
         noteState(p.playing);
         Notification n = apply(ctx, p);

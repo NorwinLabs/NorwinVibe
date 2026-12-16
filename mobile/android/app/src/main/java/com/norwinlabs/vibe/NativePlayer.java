@@ -111,7 +111,7 @@ final class NativePlayer {
     /* ---------------- queue + transport ---------------- */
 
     private static void fill(org.json.JSONArray items) {
-        queue.clear();
+        queue.clear(); unshuffled = null;
         for (int i = 0; i < items.length(); i++) {
             try {
                 org.json.JSONObject o = items.getJSONObject(i);
@@ -202,6 +202,32 @@ final class NativePlayer {
         engaged = true;
         H.removeCallbacks(tick); H.post(tick);
         playIndex(start, autoplay, pos);
+    }
+
+    /**
+     * Shuffle switched from the car or the lock screen with the web UI not running: mix up the songs after the current one (it keeps
+     * playing), or, switching it off, go back to the order from before. The web UI does this itself when it is running.
+     */
+    private static List<Item> unshuffled; // the order before shuffling here; a new queue from the web UI forgets it
+    static void setShuffle(boolean on) {
+        if (!engaged || queue.isEmpty()) return;
+        Item now = index >= 0 && index < queue.size() ? queue.get(index) : null;
+        if (on) {
+            unshuffled = new ArrayList<>(queue);
+            List<Item> rest = new ArrayList<>(queue);
+            if (now != null) rest.remove(now);
+            java.util.Collections.shuffle(rest);
+            queue.clear(); if (now != null) queue.add(now); queue.addAll(rest);
+            index = now != null ? 0 : -1;
+        } else {
+            if (unshuffled == null) return; // shuffled by the web UI: nothing here to go back to; songs after this play in the current order
+            List<Item> back = unshuffled; unshuffled = null;
+            queue.clear(); queue.addAll(back);
+            index = now != null ? queue.indexOf(now) : -1;
+        }
+        dropGap(); gapFailedFor = -2; fadeFailedFor = -2;
+        saveQueue();
+        savePos(true);
     }
 
     /** A new play order (shuffle, library change): swap it in without touching the song that is playing. */

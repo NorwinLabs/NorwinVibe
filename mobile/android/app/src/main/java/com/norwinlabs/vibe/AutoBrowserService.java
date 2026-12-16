@@ -37,7 +37,8 @@ import java.util.Set;
  */
 public class AutoBrowserService extends MediaBrowserServiceCompat {
     private static final String ROOT = "root", HOME = "home", ALBUMS = "albums", ARTISTS = "artists", LISTS = "lists",
-            SONGS = "songs", FAVS = "fav", RECENT = "recent", MOST = "most", STALE = "stale", SHUFFLE_ALL = "*all*", RESUME = "*resume*";
+            SONGS = "songs", FAVS = "fav", RECENT = "recent", MOST = "most", STALE = "stale", SHUFFLE_ALL = "*all*", RESUME = "*resume*",
+            MODE_SHUFFLE = "*mode-shuffle*", MODE_REPEAT = "*mode-repeat*"; // the Shuffle / Repeat switches on Home
     static final String SEP = "\u0001";
     private static final String PREFS = "vibe_auto";
     private static final int MAX_ITEMS = 500; // the car only shows so many anyway, and every item crosses to Android Auto in one go
@@ -98,6 +99,11 @@ public class AutoBrowserService extends MediaBrowserServiceCompat {
     }
 
     private final Set<String> loaded = Collections.synchronizedSet(new HashSet<>());
+    static boolean isModeItem(String mediaId) { return MODE_SHUFFLE.equals(mediaId) || MODE_REPEAT.equals(mediaId); }
+
+    /** Shuffle or repeat changed (from anywhere): redraw Home so its switches show the new state. */
+    static void modesChanged() { AutoBrowserService s = instance; if (s != null) { try { s.notifyChildrenChanged(HOME); } catch (Exception ignored) { } } }
+
     private void refresh() {
         notifyChildrenChanged(ROOT);
         List<String> ids; synchronized (loaded) { ids = new ArrayList<>(loaded); }
@@ -219,6 +225,13 @@ public class AutoBrowserService extends MediaBrowserServiceCompat {
                 String r = m.resumeId(savedId());
                 if (r != null) { CarLibrary.Song s = m.songs.get(r); out.add(item(RESUME, "Continue: " + s.title, s.artist, true, art(r), bigTile())); }
                 out.add(item(SHUFFLE_ALL, "Shuffle all", count(m.songs.size()), true, res(R.drawable.ic_shuffle_on), bigTile()));
+                // switches: tapping one flips it (the same as the shuffle / repeat buttons beside the car's player controls)
+                boolean sh = MediaPlaybackService.shuffleOn(); String rp = MediaPlaybackService.repeatMode();
+                out.add(item(MODE_SHUFFLE, sh ? "Shuffle: On" : "Shuffle: Off", "Tap to turn " + (sh ? "off" : "on"), true,
+                        res(sh ? R.drawable.ic_shuffle_on : R.drawable.ic_shuffle), group(null, "Play mode")));
+                out.add(item(MODE_REPEAT, "List".equals(rp) ? "Repeat: All" : "Track".equals(rp) ? "Repeat: One song" : "Repeat: Off",
+                        "Tap for " + ("None".equals(rp) ? "repeat all" : "List".equals(rp) ? "repeat one song" : "no repeat"), true,
+                        res("Track".equals(rp) ? R.drawable.ic_repeat_one_on : "List".equals(rp) ? R.drawable.ic_repeat_on : R.drawable.ic_repeat), group(null, "Play mode")));
                 if (!m.favs.isEmpty()) out.add(item(FAVS, "Favourites", count(m.favs.size()), false, art(first(m.favs)), songsInside()));
                 if (!m.recent.isEmpty()) out.add(item(RECENT, "Recently played", count(m.recent.size()), false, art(first(m.recent)), songsInside()));
                 if (!m.most.isEmpty()) out.add(item(MOST, "Most played", count(m.most.size()), false, art(first(m.most)), songsInside()));
@@ -295,6 +308,8 @@ public class AutoBrowserService extends MediaBrowserServiceCompat {
         CarLibrary m = model(c);
         if (SHUFFLE_ALL.equals(mediaId)) { play(c, null, "*all*", new ArrayList<>(m.songs.keySet()), true); return; }
         if (RESUME.equals(mediaId)) { resume(c); return; }
+        if (MODE_SHUFFLE.equals(mediaId)) { MediaPlaybackService.toggleMode("shuffle"); return; }
+        if (MODE_REPEAT.equals(mediaId)) { MediaPlaybackService.toggleMode("repeat"); return; }
         if (mediaId.length() < 2) return;
         char k = mediaId.charAt(0); String rest = mediaId.substring(1);
         switch (k) {
